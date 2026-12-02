@@ -19,7 +19,7 @@ import {
   ChoiceList,
 } from "@shopify/polaris";
 import DateTimePicker from "../components/DateTimePicker";
-import { getShopTimezone, toShopLocal, fromShopLocal, nowInShop, zoneLabel } from "../utils/shopTime";
+import { shopTimezoneFrom, getShopTimezone, toShopLocal, fromShopLocal, nowInShop, zoneLabel, TIMEZONE_ERROR } from "../utils/shopTime";
 import DiscountStatusToggle from "../components/DiscountStatusToggle";
 import {
   STACKING_API_VERSION,
@@ -37,13 +37,13 @@ function nowLocal(timezone) {
 
 export const loader = async ({ request, params }) => {
   const { admin } = await authenticate.admin(request);
-  const timezone = await getShopTimezone(admin);
   const isNew = params.id === "new";
 
   const fnRes = await admin.graphql(
-    `query { shopifyFunctions(first: 25) { nodes { id title apiType } } }`
+    `query { shop { ianaTimezone } shopifyFunctions(first: 25) { nodes { id title apiType } } }`
   );
   const fnData = await fnRes.json();
+  const timezone = shopTimezoneFrom(fnData);
   const allMatches = (fnData.data?.shopifyFunctions?.nodes ?? []).filter(
     (f) => f.title === "Free Etch Discount" && f.apiType === "discount"
   );
@@ -161,7 +161,13 @@ export const loader = async ({ request, params }) => {
 
 export const action = async ({ request, params }) => {
   const { admin } = await authenticate.admin(request);
-  const timezone = await getShopTimezone(admin);
+  let timezone;
+  try {
+    timezone = await getShopTimezone(admin, { strict: true });
+  } catch (err) {
+    console.error("[action] couldn't read the store time zone:", err.message);
+    return json({ error: TIMEZONE_ERROR });
+  }
   const formData = await request.formData();
   const isNew = params.id === "new";
 

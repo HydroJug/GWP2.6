@@ -11,17 +11,37 @@
  */
 
 const FALLBACK_ZONE = "UTC";
+const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** The store's IANA time zone, e.g. "America/Denver". */
-export async function getShopTimezone(admin) {
+export const TIMEZONE_ERROR = "Couldn't read the store's time zone, so nothing was saved. Try again.";
+
+/**
+ * The store's IANA time zone, e.g. "America/Denver".
+ *
+ * Actions that save times must pass { strict: true }: it throws instead of
+ * falling back to UTC, since saving with the wrong zone moves the discount by
+ * hours without any error. Loaders should add `shop { ianaTimezone }` to a
+ * query they already run and use shopTimezoneFrom() instead of this.
+ */
+export async function getShopTimezone(admin, { strict = false } = {}) {
   try {
     const res = await admin.graphql(`query ShopTimezone { shop { ianaTimezone } }`);
     const data = await res.json();
-    return data.data?.shop?.ianaTimezone || FALLBACK_ZONE;
+    const zone = data.data?.shop?.ianaTimezone;
+    if (!zone) throw new Error(data.errors?.[0]?.message ?? "no ianaTimezone in response");
+    return zone;
   } catch (err) {
+    if (strict) throw err;
     console.error("[shopTime] couldn't read the store time zone, using UTC:", err.message);
     return FALLBACK_ZONE;
   }
+}
+
+/** The zone from a query result that included `shop { ianaTimezone }`. For display only. */
+export function shopTimezoneFrom(result) {
+  const zone = result?.data?.shop?.ianaTimezone;
+  if (!zone) console.error("[shopTime] no store time zone in the response, showing UTC");
+  return zone || FALLBACK_ZONE;
 }
 
 const formatters = new Map();
@@ -72,11 +92,18 @@ export function fromShopLocal(local, timeZone) {
   if (!m) return null;
   const zone = timeZone || FALLBACK_ZONE;
   const wall = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
-  // Try the offset an hour either side of the guess and keep the first that
-  // lands back on the same wall time.
-  const candidates = [wall - 3600e3, wall, wall + 3600e3].map((t) => wall - offsetAt(new Date(t), zone));
-  const exact = [...new Set(candidates)].sort((a, b) => a - b).find((t) => toShopLocal(new Date(t).toISOString(), zone) === local.slice(0, 16));
-  return new Date(exact ?? wall - offsetAt(new Date(wall), zone)).toISOString();
+  // `wall` is the entered time read as if it were UTC, so the real instant is
+  // within 14 h of it. The offsets a day either side are therefore the ones
+  // in force before and after any switch near that instant.
+  const before = offsetAt(new Date(wall - DAY_MS), zone);
+  const after = offsetAt(new Date(wall + DAY_MS), zone);
+  const target = local.slice(0, 16);
+  const fits = [wall - before, wall - after]
+    .filter((t) => toShopLocal(new Date(t).toISOString(), zone) === target)
+    .sort((a, b) => a - b);
+  // Neither fits only when a spring-forward skipped the time. Using the
+  // earlier offset lands as far past the switch (02:30 -> 03:30).
+  return new Date(fits[0] ?? wall - before).toISOString();
 }
 
 /** The current time as "YYYY-MM-DDTHH:mm" in the store's zone. */

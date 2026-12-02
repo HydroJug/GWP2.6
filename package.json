@@ -13,6 +13,7 @@
     "docker-start": "npm run start",
     "setup": "echo 'No database setup needed - using Shopify metafields'",
     "lint": "eslint --cache --cache-location ./node_modules/.cache/eslint .",
+    "test": "TZ=UTC node --test app/utils/ && TZ=Pacific/Auckland node --test app/utils/",
     "shopify": "shopify",
     "graphql-codegen": "graphql-codegen",
     "vite": "vite"

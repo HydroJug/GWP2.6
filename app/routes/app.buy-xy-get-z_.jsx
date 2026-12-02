@@ -1,5 +1,5 @@
 import { json } from "@remix-run/node";
-import { getShopTimezone } from "../utils/shopTime";
+import { shopTimezoneFrom } from "../utils/shopTime";
 import { useLoaderData, useNavigate } from "@remix-run/react";
 import { useCallback } from "react";
 import { authenticate } from "../shopify.server";
@@ -30,12 +30,13 @@ export const loader = async ({ request }) => {
 
   const [fnRes, listRes] = await Promise.all([
     admin.graphql(
-      `query { shopifyFunctions(first: 25) { nodes { id title apiType } } }`
+      `query { shop { ianaTimezone } shopifyFunctions(first: 25) { nodes { id title apiType } } }`
     ),
     admin.graphql(DISCOUNT_LIST_QUERY),
   ]);
 
   const fnData = await fnRes.json();
+  const timezone = shopTimezoneFrom(fnData);
   const allFns = (fnData.data?.shopifyFunctions?.nodes ?? [])
     .filter((f) => (f.title === "Buy X, Buy Y, Get Z Free" || f.title === "Buy X Buy Y Get Z") && f.apiType === "discount");
   const functionId = allFns.length ? allFns[allFns.length - 1].id : null;
@@ -44,7 +45,6 @@ export const loader = async ({ request }) => {
   const listData = await listRes.json();
   const discounts = filterDiscountsByFunction(listData.data, allFunctionIds);
 
-  const timezone = await getShopTimezone(admin);
   return json({ functionId, discounts, timezone });
 };
 
