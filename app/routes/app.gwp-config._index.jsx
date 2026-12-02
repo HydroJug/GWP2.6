@@ -1,4 +1,5 @@
 import { json } from "@remix-run/node";
+import { getShopTimezone } from "../utils/shopTime";
 import { useLoaderData, useNavigate } from "@remix-run/react";
 import { useCallback } from "react";
 import { authenticate } from "../shopify.server";
@@ -48,11 +49,12 @@ export const loader = async ({ request }) => {
     console.error("Failed to sync GWP isActive:", e);
   }
 
-  return json({ functionId, discounts });
+  const timezone = await getShopTimezone(admin);
+  return json({ functionId, discounts, timezone });
 };
 
 export default function GWPConfigIndex() {
-  const { functionId, discounts } = useLoaderData();
+  const { functionId, discounts, timezone } = useLoaderData();
   const navigate = useNavigate();
   const goToCreate = useCallback(() => navigate("/app/gwp-config/new"), [navigate]);
 
@@ -71,8 +73,8 @@ export default function GWPConfigIndex() {
           {d.status.charAt(0) + d.status.slice(1).toLowerCase()}
         </Badge>
       </IndexTable.Cell>
-      <IndexTable.Cell>{formatDate(d.startsAt)}</IndexTable.Cell>
-      <IndexTable.Cell>{formatDate(d.endsAt)}</IndexTable.Cell>
+      <IndexTable.Cell>{formatDate(d.startsAt, timezone)}</IndexTable.Cell>
+      <IndexTable.Cell>{formatDate(d.endsAt, timezone)}</IndexTable.Cell>
       <IndexTable.Cell>
         <DiscountStatusToggle
           discountId={d.id}

@@ -42,12 +42,14 @@ import {
 import { ImageIcon } from "@shopify/polaris-icons";
 import { TitleBar } from "@shopify/app-bridge-react";
 import DateTimePicker from "../components/DateTimePicker";
+import { getShopTimezone, toShopLocal, fromShopLocal, nowInShop, zoneLabel } from "../utils/shopTime";
 import DiscountStatusToggle from "../components/DiscountStatusToggle";
 
 // ── Loader ────────────────────────────────────────────────────────────────────
 
 export const loader = async ({ request, params }) => {
   const { admin } = await authenticate.admin(request);
+  const timezone = await getShopTimezone(admin);
   const isNew = params.id === "new";
 
   const fnRes = await admin.graphql(
@@ -60,7 +62,7 @@ export const loader = async ({ request, params }) => {
   const functionId = fn?.id ?? null;
   const codeLengthLimits = { min: MIN_CODE_LENGTH, max: MAX_CODE_LENGTH, default: DEFAULT_CODE_LENGTH };
 
-  if (isNew) return json({ functionId, codeLengthLimits, discount: null, isNew: true });
+  if (isNew) return json({ timezone, functionId, codeLengthLimits, discount: null, isNew: true });
 
   const rawId = params.id;
   let automaticGid, codeGid;
@@ -115,9 +117,10 @@ export const loader = async ({ request, params }) => {
     const node = (await res.json()).data?.codeDiscountNode;
     if (node) { d = node.codeDiscount; config = node.metafield?.value ? JSON.parse(node.metafield.value) : {}; resolvedGid = codeGid; }
   }
-  if (!d) return json({ functionId, codeLengthLimits, discount: null, isNew: false, notFound: true });
+  if (!d) return json({ timezone, functionId, codeLengthLimits, discount: null, isNew: false, notFound: true });
 
   return json({
+    timezone,
     functionId,
     codeLengthLimits,
     isNew: false,
@@ -131,8 +134,8 @@ export const loader = async ({ request, params }) => {
       codeLength: String(parseCodeLength(config.codeLength) ?? DEFAULT_CODE_LENGTH),
       codesCount: d.codesCount?.count ?? config.codesGenerated ?? 0,
       targetCount: config.targetCount ?? d.codesCount?.count ?? config.codesGenerated ?? 0,
-      startsAt: d.startsAt ? d.startsAt.slice(0, 16) : "",
-      endsAt: d.endsAt ? d.endsAt.slice(0, 16) : "",
+      startsAt: toShopLocal(d.startsAt, timezone),
+      endsAt: toShopLocal(d.endsAt, timezone),
       usageLimit: d.usageLimit?.toString() ?? "",
       appliesOncePerCustomer: d.appliesOncePerCustomer ?? false,
       combinesWithProductDiscounts: d.combinesWith?.productDiscounts ?? false,
@@ -172,6 +175,7 @@ function normalizePrefix(raw) {
 
 export const action = async ({ request, params }) => {
   const { admin } = await authenticate.admin(request);
+  const timezone = await getShopTimezone(admin);
   const formData = await request.formData();
   const isNew = params.id === "new";
 
@@ -222,8 +226,8 @@ export const action = async ({ request, params }) => {
     return json({ error: "Select at least one customer, or choose all customers." });
   }
 
-  const startsAt = startDateTime ? new Date(startDateTime).toISOString() : new Date().toISOString();
-  const endsAt = endDateTime ? new Date(endDateTime).toISOString() : null;
+  const startsAt = startDateTime ? fromShopLocal(startDateTime, timezone) : new Date().toISOString();
+  const endsAt = endDateTime ? fromShopLocal(endDateTime, timezone) : null;
 
   const existingTargetCount = parseInt(formData.get("existingTargetCount") || "0", 10);
   const existingConfig = (!isNew && discountId)
@@ -374,9 +378,8 @@ export const action = async ({ request, params }) => {
 
 // ── Page ──────────────────────────────────────────────────────────────────────
 
-function nowLocal() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}T${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+function nowLocal(timezone) {
+  return nowInShop(timezone);
 }
 
 const SAMPLE_SUFFIX = "A7K2M9PQZXB4H8N3RT6WC5YDJ2F9LG";
@@ -387,7 +390,7 @@ function exampleCode(prefix, length) {
   return `${normalizePrefix(prefix)}${SAMPLE_SUFFIX.repeat(2).slice(0, size)}`;
 }
 
-function buildEmpty(defaultCodeLength) {
+function buildEmpty(defaultCodeLength, timezone) {
   return {
     prefix: "",
     codeLength: String(defaultCodeLength),
@@ -396,7 +399,7 @@ function buildEmpty(defaultCodeLength) {
     discountValueType: ["percentage"],
     discountValue: "",
     minimumOrderAmount: "",
-    startDateTime: nowLocal(),
+    startDateTime: nowLocal(timezone),
     endDateTime: "",
     usageLimit: "",
     appliesOncePerCustomer: true,
@@ -786,13 +789,13 @@ function UniqueCodesCard({ nodeId, postForm, shopify, refreshKey, onTotalChange,
 // ── Component ─────────────────────────────────────────────────────────────────
 
 export default function BulkDiscountGeneratorForm() {
-  const { functionId, codeLengthLimits, discount, isNew, notFound } = useLoaderData();
+  const { timezone, functionId, codeLengthLimits, discount, isNew, notFound } = useLoaderData();
   const fetcher = useFetcher();
   const navigate = useNavigate();
   const shopify = useAppBridge();
   const isEditing = !isNew && !!discount;
 
-  const [form, setForm] = useState(() => isEditing ? buildFromDiscount(discount) : buildEmpty(codeLengthLimits.default));
+  const [form, setForm] = useState(() => isEditing ? buildFromDiscount(discount) : buildEmpty(codeLengthLimits.default, timezone));
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [job, setJob] = useState(null);
   const [exportProgress, setExportProgress] = useState(null);
@@ -935,14 +938,14 @@ export default function BulkDiscountGeneratorForm() {
         return;
       }
       shopify.toast.show(isEditing ? "Price rule updated." : "Price rule created.");
-      if (!isEditing) setForm(buildEmpty(codeLengthLimits.default));
+      if (!isEditing) setForm(buildEmpty(codeLengthLimits.default, timezone));
       else set("generateCount", "");
       setIsSubmitting(false);
     } else if (fetcher.data.error) {
       shopify.toast.show(fetcher.data.error, { isError: true });
       setIsSubmitting(false);
     }
-  }, [fetcher.data, shopify, isEditing, set, runGeneration]);
+  }, [fetcher.data, shopify, isEditing, set, runGeneration, timezone]);
 
   // ── Resource pickers ────────────────────────────────────────────────────
 
@@ -1418,7 +1421,7 @@ export default function BulkDiscountGeneratorForm() {
               <BlockStack gap="400">
                 <Text as="h2" variant="headingMd">Schedule</Text>
                 <InlineStack gap="400" wrap>
-                  <Box minWidth="300px"><DateTimePicker label="Start date" value={form.startDateTime} onChange={(v) => set("startDateTime", v)} /></Box>
+                  <Box minWidth="300px"><DateTimePicker label="Start date" helpText={`Store time zone (${zoneLabel(timezone)})`} value={form.startDateTime} onChange={(v) => set("startDateTime", v)} /></Box>
                   <Box minWidth="300px"><DateTimePicker label="End date (optional)" value={form.endDateTime} onChange={(v) => set("endDateTime", v)} helpText="Leave empty for no end date" /></Box>
                 </InlineStack>
               </BlockStack>

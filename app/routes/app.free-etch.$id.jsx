@@ -19,6 +19,7 @@ import {
   ChoiceList,
 } from "@shopify/polaris";
 import DateTimePicker from "../components/DateTimePicker";
+import { getShopTimezone, toShopLocal, fromShopLocal, nowInShop, zoneLabel } from "../utils/shopTime";
 import DiscountStatusToggle from "../components/DiscountStatusToggle";
 import {
   STACKING_API_VERSION,
@@ -28,15 +29,15 @@ import {
   setStacksWithFreeEtch,
 } from "../lib/discountStacking.server";
 
-function nowLocal() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}T${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+function nowLocal(timezone) {
+  return nowInShop(timezone);
 }
 
 // ── Loader ────────────────────────────────────────────────────────────────────
 
 export const loader = async ({ request, params }) => {
   const { admin } = await authenticate.admin(request);
+  const timezone = await getShopTimezone(admin);
   const isNew = params.id === "new";
 
   const fnRes = await admin.graphql(
@@ -60,7 +61,7 @@ export const loader = async ({ request, params }) => {
   }
 
   if (isNew) {
-    return json({ functionId, discount: null, isNew: true, stackable, stackableTruncated, stackableError });
+    return json({ timezone, functionId, discount: null, isNew: true, stackable, stackableTruncated, stackableError });
   }
 
   const rawId = params.id;
@@ -130,10 +131,11 @@ export const loader = async ({ request, params }) => {
   }
 
   if (!d) {
-    return json({ functionId, discount: null, isNew: false, notFound: true });
+    return json({ timezone, functionId, discount: null, isNew: false, notFound: true });
   }
 
   return json({
+    timezone,
     functionId,
     isNew: false,
     stackable,
@@ -146,8 +148,8 @@ export const loader = async ({ request, params }) => {
       title: d.title ?? "",
       code: d.codes?.edges?.[0]?.node?.code ?? "",
       status: d.status,
-      startsAt: d.startsAt ? d.startsAt.slice(0, 16) : "",
-      endsAt: d.endsAt ? d.endsAt.slice(0, 16) : "",
+      startsAt: toShopLocal(d.startsAt, timezone),
+      endsAt: toShopLocal(d.endsAt, timezone),
       usageLimit: d.usageLimit?.toString() ?? "",
       appliesOncePerCustomer: d.appliesOncePerCustomer ?? false,
       orderMinimum: config.orderMinimum ?? 0,
@@ -159,6 +161,7 @@ export const loader = async ({ request, params }) => {
 
 export const action = async ({ request, params }) => {
   const { admin } = await authenticate.admin(request);
+  const timezone = await getShopTimezone(admin);
   const formData = await request.formData();
   const isNew = params.id === "new";
 
@@ -185,8 +188,8 @@ export const action = async ({ request, params }) => {
   const config = { title, orderMinimum };
   const configJson = JSON.stringify(config);
 
-  const startsAt = startDateTime ? new Date(startDateTime).toISOString() : new Date().toISOString();
-  const endsAt = endDateTime ? new Date(endDateTime).toISOString() : null;
+  const startsAt = startDateTime ? fromShopLocal(startDateTime, timezone) : new Date().toISOString();
+  const endsAt = endDateTime ? fromShopLocal(endDateTime, timezone) : null;
 
   const discountInput = {
     title,
@@ -322,6 +325,7 @@ export const action = async ({ request, params }) => {
 
 export default function FreeEtchForm() {
   const {
+    timezone,
     functionId,
     discount,
     isNew,
@@ -340,7 +344,7 @@ export default function FreeEtchForm() {
   const [orderMinimum, setOrderMinimum] = useState(
     discount?.orderMinimum ? String(discount.orderMinimum / 100) : ""
   );
-  const [startDateTime, setStartDateTime] = useState(discount?.startsAt ?? nowLocal());
+  const [startDateTime, setStartDateTime] = useState(discount?.startsAt ?? nowLocal(timezone));
   const [endDateTime, setEndDateTime] = useState(discount?.endsAt ?? "");
   const [usageLimit, setUsageLimit] = useState(discount?.usageLimit ?? "");
   const [appliesOncePerCustomer, setAppliesOncePerCustomer] = useState(
@@ -592,7 +596,7 @@ export default function FreeEtchForm() {
                 <InlineStack gap="400" wrap>
                   <Box minWidth="300px">
                     <DateTimePicker
-                      label="Start date and time"
+                      label="Start date and time" helpText={`Store time zone (${zoneLabel(timezone)})`}
                       value={startDateTime}
                       onChange={setStartDateTime}
                     />

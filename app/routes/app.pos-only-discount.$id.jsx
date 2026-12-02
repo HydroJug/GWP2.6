@@ -24,12 +24,14 @@ import {
 import { ImageIcon } from "@shopify/polaris-icons";
 import { TitleBar } from "@shopify/app-bridge-react";
 import DateTimePicker from "../components/DateTimePicker";
+import { getShopTimezone, toShopLocal, fromShopLocal, nowInShop, zoneLabel } from "../utils/shopTime";
 import DiscountStatusToggle from "../components/DiscountStatusToggle";
 
 // ── Loader ────────────────────────────────────────────────────────────────────
 
 export const loader = async ({ request, params }) => {
   const { admin } = await authenticate.admin(request);
+  const timezone = await getShopTimezone(admin);
   const isNew = params.id === "new";
 
   const fnRes = await admin.graphql(
@@ -41,7 +43,7 @@ export const loader = async ({ request, params }) => {
   );
   const functionId = fn?.id ?? null;
 
-  if (isNew) return json({ functionId, discount: null, isNew: true });
+  if (isNew) return json({ timezone, functionId, discount: null, isNew: true });
 
   const rawId = params.id;
   let automaticGid, codeGid;
@@ -99,11 +101,12 @@ export const loader = async ({ request, params }) => {
       resolvedGid = codeGid;
     }
   }
-  if (!d) return json({ functionId, discount: null, isNew: false, notFound: true });
+  if (!d) return json({ timezone, functionId, discount: null, isNew: false, notFound: true });
 
   const isAutomatic = !d.codes;
 
   return json({
+    timezone,
     functionId,
     isNew: false,
     discount: {
@@ -113,8 +116,8 @@ export const loader = async ({ request, params }) => {
       status: d.status,
       title: d.title,
       code: d.codes?.edges?.[0]?.node?.code ?? "",
-      startsAt: d.startsAt ? d.startsAt.slice(0, 16) : "",
-      endsAt: d.endsAt ? d.endsAt.slice(0, 16) : "",
+      startsAt: toShopLocal(d.startsAt, timezone),
+      endsAt: toShopLocal(d.endsAt, timezone),
       usageLimit: d.usageLimit?.toString() ?? "",
       appliesOncePerCustomer: d.appliesOncePerCustomer ?? false,
       discountValueType: config.discountValueType ?? "percentage",
@@ -134,6 +137,7 @@ export const loader = async ({ request, params }) => {
 
 export const action = async ({ request, params }) => {
   const { admin } = await authenticate.admin(request);
+  const timezone = await getShopTimezone(admin);
   const formData = await request.formData();
   const isNew = params.id === "new";
 
@@ -158,8 +162,8 @@ export const action = async ({ request, params }) => {
 
   if (!functionId) return json({ error: "POS Only Discount function is not deployed yet." });
 
-  const startsAt = startDateTime ? new Date(startDateTime).toISOString() : new Date().toISOString();
-  const endsAt = endDateTime ? new Date(endDateTime).toISOString() : null;
+  const startsAt = startDateTime ? fromShopLocal(startDateTime, timezone) : new Date().toISOString();
+  const endsAt = endDateTime ? fromShopLocal(endDateTime, timezone) : null;
 
   const config = {
     discountValueType,
@@ -283,12 +287,11 @@ export const action = async ({ request, params }) => {
 
 // ── Page ──────────────────────────────────────────────────────────────────────
 
-function nowLocal() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}T${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+function nowLocal(timezone) {
+  return nowInShop(timezone);
 }
 
-function buildEmpty() {
+function buildEmpty(timezone) {
   return {
     discountType: ["automatic"],
     code: "",
@@ -296,7 +299,7 @@ function buildEmpty() {
     discountValueType: ["percentage"],
     discountValue: "",
     minimumOrderAmount: "",
-    startDateTime: nowLocal(),
+    startDateTime: nowLocal(timezone),
     endDateTime: "",
     usageLimit: "",
     appliesOncePerCustomer: false,
@@ -331,12 +334,12 @@ function buildFromDiscount(d) {
 }
 
 export default function PosOnlyDiscountForm() {
-  const { functionId, discount, isNew, notFound } = useLoaderData();
+  const { timezone, functionId, discount, isNew, notFound } = useLoaderData();
   const fetcher = useFetcher();
   const shopify = useAppBridge();
   const isEditing = !isNew && !!discount;
 
-  const [form, setForm] = useState(() => isEditing ? buildFromDiscount(discount) : buildEmpty());
+  const [form, setForm] = useState(() => isEditing ? buildFromDiscount(discount) : buildEmpty(timezone));
   const [isSubmitting, setIsSubmitting] = useState(false);
   const set = useCallback((k, v) => setForm((f) => ({ ...f, [k]: v })), []);
 
@@ -392,13 +395,13 @@ export default function PosOnlyDiscountForm() {
     if (!fetcher.data) return;
     if (fetcher.data.success) {
       shopify.toast.show(isEditing ? "Discount updated!" : "Discount created!");
-      if (!isEditing) setForm(buildEmpty());
+      if (!isEditing) setForm(buildEmpty(timezone));
       setIsSubmitting(false);
     } else if (fetcher.data.error) {
       shopify.toast.show(fetcher.data.error, { isError: true });
       setIsSubmitting(false);
     }
-  }, [fetcher.data, shopify, isEditing]);
+  }, [fetcher.data, shopify, isEditing, timezone]);
 
   const handleSubmit = useCallback(() => {
     if (form.discountType[0] === "code" && !form.code.trim()) {
@@ -675,7 +678,7 @@ export default function PosOnlyDiscountForm() {
                 <Text as="h2" variant="headingMd">Schedule</Text>
                 <InlineStack gap="400" wrap>
                   <Box minWidth="300px">
-                    <DateTimePicker label="Start date" value={form.startDateTime} onChange={(v) => set("startDateTime", v)} />
+                    <DateTimePicker label="Start date" helpText={`Store time zone (${zoneLabel(timezone)})`} value={form.startDateTime} onChange={(v) => set("startDateTime", v)} />
                   </Box>
                   <Box minWidth="300px">
                     <DateTimePicker label="End date (optional)" value={form.endDateTime} onChange={(v) => set("endDateTime", v)} helpText="Leave empty for no end date" />

@@ -1,4 +1,5 @@
 import { json } from "@remix-run/node";
+import { getShopTimezone } from "../utils/shopTime";
 import { useLoaderData, useNavigate } from "@remix-run/react";
 import { useCallback } from "react";
 import { authenticate } from "../shopify.server";
@@ -40,11 +41,12 @@ export const loader = async ({ request }) => {
   const listData = await listRes.json();
   const discounts = filterDiscountsByFunction(listData.data, functionId);
 
-  return json({ functionId, discounts });
+  const timezone = await getShopTimezone(admin);
+  return json({ functionId, discounts, timezone });
 };
 
 export default function PosOnlyDiscountList() {
-  const { functionId, discounts } = useLoaderData();
+  const { functionId, discounts, timezone } = useLoaderData();
   const navigate = useNavigate();
   const goToCreate = useCallback(() => navigate("/app/pos-only-discount/new"), [navigate]);
   const analytics = useDiscountAnalytics(discounts);
@@ -72,7 +74,7 @@ export default function PosOnlyDiscountList() {
           {d.status.charAt(0) + d.status.slice(1).toLowerCase()}
         </Badge>
       </IndexTable.Cell>
-      <IndexTable.Cell>{formatDate(d.startsAt)}</IndexTable.Cell>
+      <IndexTable.Cell>{formatDate(d.startsAt, timezone)}</IndexTable.Cell>
       <AnalyticsCells data={analytics[d.id]} />
       <IndexTable.Cell>
         <DiscountStatusToggle
