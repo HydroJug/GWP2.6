@@ -16,7 +16,6 @@ import {
 } from "@shopify/polaris";
 import { TitleBar } from "@shopify/app-bridge-react";
 import {
-  filterDiscountsByFunction,
   statusBadgeTone,
   formatDate,
 } from "../utils/discountList";
@@ -28,11 +27,9 @@ import { loadDiscountList } from "../lib/appDiscounts.server";
 export const loader = async ({ request }) => {
   const { admin } = await authenticate.admin(request);
 
-  const list = await loadDiscountList(admin, { matchFunction: (f) => f.title === "Buy X, Buy Y, Get Z Free" || f.title === "Buy X Buy Y Get Z" });
+  const { discounts, pageData } = await loadDiscountList(admin, { matchFunction: (f) => f.title === "Buy X, Buy Y, Get Z Free" || f.title === "Buy X Buy Y Get Z" });
 
-  const discounts = filterDiscountsByFunction(list.nodes, list.functionIds);
-
-  return json({ ...list.pageData, discounts });
+  return json({ ...pageData, discounts });
 };
 
 export default function BuyXYGetZList() {
@@ -89,18 +86,13 @@ export default function BuyXYGetZList() {
     >
       <TitleBar title="Buy X, Buy Y, Get Z Free" />
 
-      {!functionId && functionsLoaded && (
-        <Box paddingBlockEnd="400">
-          <Banner tone="warning">
-            <Text variant="bodyMd">
-              The Buy X Buy Y Get Z function is not deployed yet. Run{" "}
-              <code>shopify app deploy</code>, then refresh.
-            </Text>
-          </Banner>
-        </Box>
-      )}
-
-      <DiscountListBanners loadError={loadError} loadNotice={loadNotice} />
+      <DiscountListBanners
+        functionName="Buy X Buy Y Get Z"
+        functionId={functionId}
+        functionsLoaded={functionsLoaded}
+        loadError={loadError}
+        loadNotice={loadNotice}
+      />
 
       <Layout>
         <Layout.Section>

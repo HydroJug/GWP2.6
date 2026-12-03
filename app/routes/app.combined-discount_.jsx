@@ -15,7 +15,6 @@ import {
 } from "@shopify/polaris";
 import { TitleBar } from "@shopify/app-bridge-react";
 import {
-  filterDiscountsByFunction,
   statusBadgeTone,
   formatDate,
 } from "../utils/discountList";
@@ -27,11 +26,9 @@ import { loadDiscountList } from "../lib/appDiscounts.server";
 export const loader = async ({ request }) => {
   const { admin } = await authenticate.admin(request);
 
-  const list = await loadDiscountList(admin, { matchFunction: (f) => f.title === "Combined Discount" });
+  const { discounts, pageData } = await loadDiscountList(admin, { matchFunction: (f) => f.title === "Combined Discount" });
 
-  const discounts = filterDiscountsByFunction(list.nodes, list.functionIds);
-
-  return json({ ...list.pageData, discounts });
+  return json({ ...pageData, discounts });
 };
 
 export default function CombinedDiscountList() {
@@ -88,18 +85,13 @@ export default function CombinedDiscountList() {
     >
       <TitleBar title="Product & Order Discounts" />
 
-      {!functionId && functionsLoaded && (
-        <Box paddingBlockEnd="400">
-          <Banner tone="warning">
-            <Text variant="bodyMd">
-              The Combined Discount function is not deployed yet. Run{" "}
-              <code>shopify app deploy</code>, then refresh.
-            </Text>
-          </Banner>
-        </Box>
-      )}
-
-      <DiscountListBanners loadError={loadError} loadNotice={loadNotice} />
+      <DiscountListBanners
+        functionName="Combined Discount"
+        functionId={functionId}
+        functionsLoaded={functionsLoaded}
+        loadError={loadError}
+        loadNotice={loadNotice}
+      />
 
       <Layout>
         <Layout.Section>

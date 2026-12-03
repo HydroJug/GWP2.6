@@ -35,35 +35,34 @@ const BULK_NODE_FIELDS = `
         }
 `;
 
+function bulkRow(n) {
+  const d = n.discount;
+  let prefix = "";
+  try {
+    prefix = n.metafield?.value ? JSON.parse(n.metafield.value).prefix ?? "" : "";
+  } catch {
+    prefix = "";
+  }
+  return {
+    id: n.id,
+    title: d.title,
+    status: d.status,
+    startsAt: d.startsAt,
+    prefix,
+    codesCount: d.codesCount?.count ?? 0,
+  };
+}
+
 export const loader = async ({ request }) => {
   const { admin } = await authenticate.admin(request);
 
-  const list = await loadDiscountList(admin, { matchFunction: (f) => f.title === "Bulk Discount Generator", nodeFields: BULK_NODE_FIELDS });
-  const idSet = new Set(list.functionIds);
+  const { discounts, pageData } = await loadDiscountList(admin, {
+    matchFunction: (f) => f.title === "Bulk Discount Generator",
+    nodeFields: BULK_NODE_FIELDS,
+    toRow: bulkRow,
+  });
 
-  const nodes = list.nodes;
-  const discounts = nodes
-    .filter((n) => n.discount?.appDiscountType?.functionId && idSet.has(n.discount.appDiscountType.functionId))
-    .map((n) => {
-      const d = n.discount;
-      let prefix = "";
-      try {
-        prefix = n.metafield?.value ? JSON.parse(n.metafield.value).prefix ?? "" : "";
-      } catch {
-        prefix = "";
-      }
-      return {
-        id: n.id,
-        title: d.title,
-        status: d.status,
-        startsAt: d.startsAt,
-        prefix,
-        codesCount: d.codesCount?.count ?? 0,
-      };
-    })
-    .sort((a, b) => new Date(b.startsAt) - new Date(a.startsAt));
-
-  return json({ ...list.pageData, discounts });
+  return json({ ...pageData, discounts });
 };
 
 export default function BulkDiscountGeneratorList() {
@@ -118,18 +117,13 @@ export default function BulkDiscountGeneratorList() {
     >
       <TitleBar title="Bulk Discount Generator" />
 
-      {!functionId && functionsLoaded && (
-        <Box paddingBlockEnd="400">
-          <Banner tone="warning">
-            <Text variant="bodyMd">
-              The Bulk Discount Generator function is not deployed yet. Run{" "}
-              <code>shopify app deploy</code>, then refresh.
-            </Text>
-          </Banner>
-        </Box>
-      )}
-
-      <DiscountListBanners loadError={loadError} loadNotice={loadNotice} />
+      <DiscountListBanners
+        functionName="Bulk Discount Generator"
+        functionId={functionId}
+        functionsLoaded={functionsLoaded}
+        loadError={loadError}
+        loadNotice={loadNotice}
+      />
 
       <Layout>
         <Layout.Section>

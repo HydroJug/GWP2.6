@@ -2,10 +2,10 @@
  * Loading for the app's discount list pages ("Manage discounts").
  *
  * Every list page calls loadDiscountList(): it reads the app's functions and
- * the store's time zone, and every app discount in the store, then the page
- * keeps the discounts of its own function.
+ * the store's time zone, and every app discount in the store, and returns the
+ * page's own discounts as table rows.
  */
-import { shopTimezoneFrom } from "../utils/shopTime";
+import { shopTimezoneFrom } from "../utils/shopTime.js";
 
 const DEFAULT_NODE_FIELDS = `
   id
@@ -40,20 +40,24 @@ const THROTTLE_RETRIES = 3;
 
 export const LOAD_ERROR = "Couldn't load discounts from Shopify. Refresh the page to try again.";
 const TIMEOUT_ERROR = (n) =>
-  `Shopify was slow to respond, so only the ${n.toLocaleString("en-US")} most recently created app discounts were checked. Refresh the page to try again.`;
+  n === 0
+    ? "Shopify was slow to respond, so no discounts loaded. Refresh the page to try again."
+    : `Shopify was slow to respond, so only the ${n.toLocaleString("en-US")} most recently created app discounts were checked. Refresh the page to try again.`;
 const CAP_NOTICE = `This store has more than ${MAX_DISCOUNTS.toLocaleString("en-US")} app discounts. Only the most recently created ${MAX_DISCOUNTS.toLocaleString("en-US")} were checked, so older ones aren't listed.`;
 
 /**
  * @param admin  the Admin API client from authenticate.admin
  * @param matchFunction  (fn: { id, title, apiType }) => boolean, picks this
- *   page's function (all versions of it); only discount functions are offered
+ *   page's function(s); only discount functions are offered. More than one
+ *   matches only if two of the app's extensions share a title.
  * @param nodeFields  GraphQL selection for each discount node, if the page
  *   needs more than the default
- * @returns {{ nodes, functionIds, pageData }} where `nodes` is every app
- *   discount loaded (unfiltered) and `pageData` is what the page component
- *   needs: { functionId, functionsLoaded, timezone, loadError, loadNotice }
+ * @param toRow  (node) => row, if the page needs other columns than toRow's
+ * @returns {{ discounts, pageData }}: `discounts` is this page's rows, newest
+ *   start first; `pageData` is { functionId, functionsLoaded, timezone,
+ *   loadError, loadNotice } for the page and DiscountListBanners
  */
-export async function loadDiscountList(admin, { matchFunction, nodeFields = DEFAULT_NODE_FIELDS }) {
+export async function loadDiscountList(admin, { matchFunction, nodeFields = DEFAULT_NODE_FIELDS, toRow = defaultRow }) {
   const deadline = Date.now() + TIME_BUDGET_MS;
   const [fnData, list] = await Promise.all([
     loadFunctions(admin),
@@ -64,11 +68,17 @@ export async function loadDiscountList(admin, { matchFunction, nodeFields = DEFA
   const fns = (fnData.data?.shopifyFunctions?.nodes ?? []).filter(
     (f) => f.apiType === "discount" && matchFunction(f)
   );
+  const ids = new Set(fns.map((f) => f.id));
+  const discounts = list.nodes
+    .filter((n) => ids.has(n.discount?.appDiscountType?.functionId))
+    .map(toRow)
+    .sort((a, b) => new Date(b.startsAt) - new Date(a.startsAt));
   return {
-    nodes: list.nodes,
-    functionIds: fns.map((f) => f.id),
+    discounts,
     pageData: {
-      // The newest version, for creating discounts.
+      // For creating discounts. Function IDs don't change between deploys, so
+      // there's normally one match; if there are more, Shopify doesn't
+      // document the order, and this takes the last.
       functionId: fns.length ? fns[fns.length - 1].id : null,
       // When false, a missing functionId means "couldn't check", not "not deployed".
       functionsLoaded,
@@ -76,6 +86,20 @@ export async function loadDiscountList(admin, { matchFunction, nodeFields = DEFA
       loadError: list.error ?? (functionsLoaded ? null : LOAD_ERROR),
       loadNotice: list.notice,
     },
+  };
+}
+
+function defaultRow(n) {
+  const d = n.discount;
+  const isCode = !!d.codes;
+  return {
+    id: n.id,
+    title: d.title,
+    discountType: isCode ? "code" : "automatic",
+    code: isCode ? (d.codes?.edges?.[0]?.node?.code ?? null) : null,
+    status: d.status,
+    startsAt: d.startsAt,
+    endsAt: d.endsAt,
   };
 }
 

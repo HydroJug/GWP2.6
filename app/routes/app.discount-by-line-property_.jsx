@@ -15,7 +15,6 @@ import {
 } from "@shopify/polaris";
 import { TitleBar } from "@shopify/app-bridge-react";
 import {
-  filterDiscountsByFunction,
   statusBadgeTone,
   formatDate,
 } from "../utils/discountList";
@@ -33,11 +32,9 @@ const FUNCTION_TITLE = "Discount by Line Item Property";
 export const loader = async ({ request }) => {
   const { admin } = await authenticate.admin(request);
 
-  const list = await loadDiscountList(admin, { matchFunction: (f) => f.title === FUNCTION_TITLE });
+  const { discounts, pageData } = await loadDiscountList(admin, { matchFunction: (f) => f.title === FUNCTION_TITLE });
 
-  const discounts = filterDiscountsByFunction(list.nodes, list.functionIds);
-
-  return json({ ...list.pageData, discounts });
+  return json({ ...pageData, discounts });
 };
 
 export default function LinePropertyDiscountList() {
@@ -90,18 +87,13 @@ export default function LinePropertyDiscountList() {
     >
       <TitleBar title="Discount by Line Item Property" />
 
-      {!functionId && functionsLoaded && (
-        <Box paddingBlockEnd="400">
-          <Banner tone="warning">
-            <Text variant="bodyMd">
-              The Discount by Line Item Property function is not deployed yet. Run{" "}
-              <code>shopify app deploy</code>, then refresh.
-            </Text>
-          </Banner>
-        </Box>
-      )}
-
-      <DiscountListBanners loadError={loadError} loadNotice={loadNotice} />
+      <DiscountListBanners
+        functionName="Discount by Line Item Property"
+        functionId={functionId}
+        functionsLoaded={functionsLoaded}
+        loadError={loadError}
+        loadNotice={loadNotice}
+      />
 
       <Layout>
         <Layout.Section>

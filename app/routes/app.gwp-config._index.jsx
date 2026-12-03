@@ -15,7 +15,6 @@ import {
 } from "@shopify/polaris";
 import { TitleBar } from "@shopify/app-bridge-react";
 import {
-  filterDiscountsByFunction,
   statusBadgeTone,
   formatDate,
 } from "../utils/discountList";
@@ -27,20 +26,20 @@ import { loadDiscountList } from "../lib/appDiscounts.server";
 export const loader = async ({ request }) => {
   const { admin, session } = await authenticate.admin(request);
 
-  const list = await loadDiscountList(admin, { matchFunction: isGwpDiscountFunction });
-
-  const discounts = filterDiscountsByFunction(list.nodes, list.functionIds);
-
   // Keep the storefront's GWP active-state in sync with live discount status.
   // The discounts/* webhooks handle most changes; this is a backstop for cases
   // they can't catch (e.g. a discount expiring naturally on its end date).
-  try {
-    await syncGWPActiveState(admin, session.shop);
-  } catch (e) {
-    console.error("Failed to sync GWP isActive:", e);
-  }
+  // It runs alongside the list so the page isn't the list's time budget plus
+  // the sync.
+  const [{ discounts, pageData }] = await Promise.all([
+    loadDiscountList(admin, { matchFunction: isGwpDiscountFunction }),
+    syncGWPActiveState(admin, session.shop).catch((e) => {
+      if (e instanceof Response) throw e;
+      console.error("Failed to sync GWP isActive:", e);
+    }),
+  ]);
 
-  return json({ ...list.pageData, discounts });
+  return json({ ...pageData, discounts });
 };
 
 export default function GWPConfigIndex() {
@@ -88,18 +87,13 @@ export default function GWPConfigIndex() {
     >
       <TitleBar title="Gift with Purchase" />
 
-      {!functionId && functionsLoaded && (
-        <Box paddingBlockEnd="400">
-          <Banner tone="warning">
-            <Text variant="bodyMd">
-              The GWP discount function is not deployed yet. Run{" "}
-              <code>shopify app deploy</code>, then refresh.
-            </Text>
-          </Banner>
-        </Box>
-      )}
-
-      <DiscountListBanners loadError={loadError} loadNotice={loadNotice} />
+      <DiscountListBanners
+        functionName="GWP discount"
+        functionId={functionId}
+        functionsLoaded={functionsLoaded}
+        loadError={loadError}
+        loadNotice={loadNotice}
+      />
 
       <Layout>
         <Layout.Section>
