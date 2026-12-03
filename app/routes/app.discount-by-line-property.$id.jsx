@@ -19,6 +19,7 @@ import {
   Badge,
 } from "@shopify/polaris";
 import DateTimePicker from "../components/DateTimePicker";
+import { shopTimezoneFrom, getShopTimezone, toShopLocal, fromShopLocal, nowInShop, zoneLabel, TIMEZONE_ERROR } from "../utils/shopTime";
 import DiscountStatusToggle from "../components/DiscountStatusToggle";
 
 const FUNCTION_TITLE = "Discount by Line Item Property";
@@ -31,9 +32,10 @@ export const loader = async ({ request, params }) => {
   const isNew = params.id === "new";
 
   const fnRes = await admin.graphql(
-    `query { shopifyFunctions(first: 25) { nodes { id title apiType } } }`
+    `query { shop { ianaTimezone } shopifyFunctions(first: 25) { nodes { id title apiType } } }`
   );
   const fnData = await fnRes.json();
+  const timezone = shopTimezoneFrom(fnData);
   const allMatches =
     fnData.data?.shopifyFunctions?.nodes?.filter(
       (f) => f.title === FUNCTION_TITLE && f.apiType === "discount"
@@ -42,7 +44,7 @@ export const loader = async ({ request, params }) => {
   const functionId = fn?.id ?? null;
 
   if (isNew) {
-    return json({ functionId, discount: null, isNew: true });
+    return json({ timezone, functionId, discount: null, isNew: true });
   }
 
   // Normalise the incoming id to a full automatic-discount GID.
@@ -69,13 +71,14 @@ export const loader = async ({ request, params }) => {
   const node = data.data?.automaticDiscountNode;
 
   if (!node || !node.automaticDiscount) {
-    return json({ functionId, discount: null, isNew: false, notFound: true });
+    return json({ timezone, functionId, discount: null, isNew: false, notFound: true });
   }
 
   const d = node.automaticDiscount;
   const config = node.metafield?.value ? JSON.parse(node.metafield.value) : {};
 
   return json({
+    timezone,
     functionId,
     isNew: false,
     discount: {
@@ -83,8 +86,8 @@ export const loader = async ({ request, params }) => {
       discountId: d.discountId,
       status: d.status,
       title: d.title,
-      startsAt: d.startsAt ? d.startsAt.slice(0, 16) : "",
-      endsAt: d.endsAt ? d.endsAt.slice(0, 16) : "",
+      startsAt: toShopLocal(d.startsAt, timezone),
+      endsAt: toShopLocal(d.endsAt, timezone),
       propertyKey: config.propertyKey ?? "",
       valueType: config.valueType ?? "percentage",
       amount: config.amount?.toString() ?? "",
@@ -103,6 +106,13 @@ export const loader = async ({ request, params }) => {
 
 export const action = async ({ request, params }) => {
   const { admin } = await authenticate.admin(request);
+  let timezone;
+  try {
+    timezone = await getShopTimezone(admin, { strict: true });
+  } catch (err) {
+    console.error("[action] couldn't read the store time zone:", err.message);
+    return json({ error: TIMEZONE_ERROR });
+  }
   const formData = await request.formData();
 
   const isNew = params.id === "new";
@@ -164,9 +174,9 @@ export const action = async ({ request, params }) => {
   const variablesData = { propertyKey };
 
   const startsAt = startDateTime
-    ? new Date(startDateTime).toISOString()
+    ? fromShopLocal(startDateTime, timezone)
     : new Date().toISOString();
-  const endsAt = endDateTime ? new Date(endDateTime).toISOString() : null;
+  const endsAt = endDateTime ? fromShopLocal(endDateTime, timezone) : null;
   const configJson = JSON.stringify(config);
   const variablesJson = JSON.stringify(variablesData);
 
@@ -253,16 +263,11 @@ export const action = async ({ request, params }) => {
 
 // ── Page ──────────────────────────────────────────────────────────────────────
 
-function nowLocal() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
-    d.getDate()
-  ).padStart(2, "0")}T${String(d.getHours()).padStart(2, "0")}:${String(
-    d.getMinutes()
-  ).padStart(2, "0")}`;
+function nowLocal(timezone) {
+  return nowInShop(timezone);
 }
 
-function buildEmptyForm() {
+function buildEmptyForm(timezone) {
   return {
     title: "",
     propertyKey: "",
@@ -270,7 +275,7 @@ function buildEmptyForm() {
     amount: "",
     tieredEnabled: false,
     tiers: [],
-    startDateTime: nowLocal(),
+    startDateTime: nowLocal(timezone),
     endDateTime: "",
   };
 }
@@ -293,7 +298,7 @@ function emptyTier() {
 }
 
 export default function LinePropertyDiscountForm() {
-  const { functionId, discount, isNew, notFound } = useLoaderData();
+  const { timezone, functionId, discount, isNew, notFound } = useLoaderData();
   const fetcher = useFetcher();
   const shopify = useAppBridge();
 
@@ -301,7 +306,7 @@ export default function LinePropertyDiscountForm() {
   const pageTitle = isEditing ? "Edit discount" : "Create discount";
 
   const [form, setForm] = useState(() =>
-    isEditing ? buildFormFromDiscount(discount) : buildEmptyForm()
+    isEditing ? buildFormFromDiscount(discount) : buildEmptyForm(timezone)
   );
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -314,13 +319,13 @@ export default function LinePropertyDiscountForm() {
     if (!fetcher.data) return;
     if (fetcher.data.success) {
       shopify.toast.show(isEditing ? "Discount saved!" : "Discount created!");
-      if (!isEditing) setForm(buildEmptyForm());
+      if (!isEditing) setForm(buildEmptyForm(timezone));
       setIsSubmitting(false);
     } else if (fetcher.data.error) {
       shopify.toast.show(fetcher.data.error, { isError: true });
       setIsSubmitting(false);
     }
-  }, [fetcher.data, shopify, isEditing]);
+  }, [fetcher.data, shopify, isEditing, timezone]);
 
   const handleSubmit = useCallback(() => {
     if (!form.title.trim()) {
@@ -610,7 +615,7 @@ export default function LinePropertyDiscountForm() {
                 <InlineStack gap="400" wrap>
                   <Box minWidth="300px">
                     <DateTimePicker
-                      label="Start date"
+                      label="Start date" helpText={`Store time zone (${zoneLabel(timezone)})`}
                       value={form.startDateTime}
                       onChange={(v) => set("startDateTime", v)}
                     />

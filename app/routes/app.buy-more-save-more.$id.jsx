@@ -21,6 +21,7 @@ import {
 } from "@shopify/polaris";
 import { PlusIcon, DeleteIcon } from "@shopify/polaris-icons";
 import DateTimePicker from "../components/DateTimePicker";
+import { shopTimezoneFrom, getShopTimezone, toShopLocal, fromShopLocal, nowInShop, zoneLabel, TIMEZONE_ERROR } from "../utils/shopTime";
 import DiscountStatusToggle from "../components/DiscountStatusToggle";
 
 // ── Loader ────────────────────────────────────────────────────────────────────
@@ -30,15 +31,16 @@ export const loader = async ({ request, params }) => {
   const isNew = params.id === "new";
 
   const fnRes = await admin.graphql(
-    `query { shopifyFunctions(first: 25) { nodes { id title apiType } } }`
+    `query { shop { ianaTimezone } shopifyFunctions(first: 25) { nodes { id title apiType } } }`
   );
   const fnData = await fnRes.json();
+  const timezone = shopTimezoneFrom(fnData);
   const fn = fnData.data?.shopifyFunctions?.nodes?.find(
     (f) => f.apiType === "discount" && f.title === "Buy More Save More"
   );
   const functionId = fn?.id ?? null;
 
-  if (isNew) return json({ functionId, discount: null, isNew: true });
+  if (isNew) return json({ timezone, functionId, discount: null, isNew: true });
 
   const rawId = params.id;
   let automaticGid, codeGid;
@@ -99,9 +101,10 @@ export const loader = async ({ request, params }) => {
     }
   }
 
-  if (!d) return json({ functionId, discount: null, isNew: false, notFound: true });
+  if (!d) return json({ timezone, functionId, discount: null, isNew: false, notFound: true });
 
   return json({
+    timezone,
     functionId,
     isNew: false,
     discount: {
@@ -111,8 +114,8 @@ export const loader = async ({ request, params }) => {
       status: d.status,
       title: d.title,
       code: d.codes?.edges?.[0]?.node?.code ?? "",
-      startsAt: d.startsAt ? d.startsAt.slice(0, 16) : "",
-      endsAt: d.endsAt ? d.endsAt.slice(0, 16) : "",
+      startsAt: toShopLocal(d.startsAt, timezone),
+      endsAt: toShopLocal(d.endsAt, timezone),
       usageLimit: d.usageLimit?.toString() ?? "",
       appliesOncePerCustomer: d.appliesOncePerCustomer ?? false,
       targetType: config.targetType ?? "collection",
@@ -158,6 +161,13 @@ async function fetchCollectionProductIds(admin, collectionId) {
 
 export const action = async ({ request, params }) => {
   const { admin } = await authenticate.admin(request);
+  let timezone;
+  try {
+    timezone = await getShopTimezone(admin, { strict: true });
+  } catch (err) {
+    console.error("[action] couldn't read the store time zone:", err.message);
+    return json({ error: TIMEZONE_ERROR });
+  }
   const formData = await request.formData();
 
   const isNew = params.id === "new";
@@ -202,8 +212,8 @@ export const action = async ({ request, params }) => {
     if (!productIds.length) return json({ error: "The selected collection has no products." });
   }
 
-  const startsAt = startDateTime ? new Date(startDateTime).toISOString() : new Date().toISOString();
-  const endsAt = endDateTime ? new Date(endDateTime).toISOString() : null;
+  const startsAt = startDateTime ? fromShopLocal(startDateTime, timezone) : new Date().toISOString();
+  const endsAt = endDateTime ? fromShopLocal(endDateTime, timezone) : null;
 
   const config = {
     targetType,
@@ -436,17 +446,16 @@ const DEFAULT_TIERS = [
   { minQty: "6", discountValue: "10", discountType: "percentage" },
 ];
 
-function nowLocal() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}T${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+function nowLocal(timezone) {
+  return nowInShop(timezone);
 }
 
-function buildEmpty() {
+function buildEmpty(timezone) {
   return {
     discountType: ["automatic"],
     code: "",
     title: "",
-    startDateTime: nowLocal(),
+    startDateTime: nowLocal(timezone),
     endDateTime: "",
     usageLimit: "",
     appliesOncePerCustomer: false,
@@ -466,13 +475,13 @@ function buildFromDiscount(d) {
 }
 
 export default function BuyMoreSaveMoreForm() {
-  const { functionId, discount, isNew, notFound } = useLoaderData();
+  const { timezone, functionId, discount, isNew, notFound } = useLoaderData();
   const fetcher = useFetcher();
   const shopify = useAppBridge();
   const isEditing = !isNew && !!discount;
   const pageTitle = isEditing ? "Edit discount" : "Create discount";
 
-  const [form, setForm] = useState(() => isEditing ? buildFromDiscount(discount) : buildEmpty());
+  const [form, setForm] = useState(() => isEditing ? buildFromDiscount(discount) : buildEmpty(timezone));
   const [isSubmitting, setIsSubmitting] = useState(false);
   const set = useCallback((k, v) => setForm((f) => ({ ...f, [k]: v })), []);
 
@@ -501,7 +510,7 @@ export default function BuyMoreSaveMoreForm() {
     if (fetcher.data.success) {
       shopify.toast.show(isEditing ? "Discount saved!" : "Discount created!");
       if (!isEditing) {
-        setForm(buildEmpty());
+        setForm(buildEmpty(timezone));
         setSelected(null);
         setTiers(DEFAULT_TIERS);
       }
@@ -510,7 +519,7 @@ export default function BuyMoreSaveMoreForm() {
       shopify.toast.show(fetcher.data.error, { isError: true });
       setIsSubmitting(false);
     }
-  }, [fetcher.data, shopify, isEditing]);
+  }, [fetcher.data, shopify, isEditing, timezone]);
 
   const handleTierChange = useCallback((idx, field, value) => {
     setTiers((prev) => prev.map((t, i) => i === idx ? { ...t, [field]: value } : t));
@@ -681,7 +690,7 @@ export default function BuyMoreSaveMoreForm() {
                 <Text as="h2" variant="headingMd">Schedule</Text>
                 <InlineStack gap="400" wrap>
                   <Box minWidth="300px">
-                    <DateTimePicker label="Start date" value={form.startDateTime} onChange={(v) => set("startDateTime", v)} />
+                    <DateTimePicker label="Start date" helpText={`Store time zone (${zoneLabel(timezone)})`} value={form.startDateTime} onChange={(v) => set("startDateTime", v)} />
                   </Box>
                   <Box minWidth="300px">
                     <DateTimePicker label="End date (optional)" value={form.endDateTime} onChange={(v) => set("endDateTime", v)} helpText="Leave empty for no end date" />

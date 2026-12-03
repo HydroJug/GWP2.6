@@ -1,4 +1,5 @@
 import { json } from "@remix-run/node";
+import { shopTimezoneFrom } from "../utils/shopTime";
 import { useLoaderData, useNavigate } from "@remix-run/react";
 import { useCallback } from "react";
 import { authenticate } from "../shopify.server";
@@ -43,11 +44,12 @@ export const loader = async ({ request }) => {
   const { admin } = await authenticate.admin(request);
 
   const [fnRes, listRes] = await Promise.all([
-    admin.graphql(`query { shopifyFunctions(first: 25) { nodes { id title apiType } } }`),
+    admin.graphql(`query { shop { ianaTimezone } shopifyFunctions(first: 25) { nodes { id title apiType } } }`),
     admin.graphql(BULK_LIST_QUERY),
   ]);
 
   const fnData = await fnRes.json();
+  const timezone = shopTimezoneFrom(fnData);
   const allFns = (fnData.data?.shopifyFunctions?.nodes ?? [])
     .filter((f) => f.apiType === "discount" && f.title === "Bulk Discount Generator");
   const functionId = allFns.length ? allFns[allFns.length - 1].id : null;
@@ -75,11 +77,11 @@ export const loader = async ({ request }) => {
     })
     .sort((a, b) => new Date(b.startsAt) - new Date(a.startsAt));
 
-  return json({ functionId, discounts });
+  return json({ functionId, discounts, timezone });
 };
 
 export default function BulkDiscountGeneratorList() {
-  const { functionId, discounts } = useLoaderData();
+  const { functionId, discounts, timezone } = useLoaderData();
   const navigate = useNavigate();
   const goToCreate = useCallback(() => navigate("/app/bulk-discount-generator/new"), [navigate]);
   const analytics = useDiscountAnalytics(discounts);
@@ -105,7 +107,7 @@ export default function BulkDiscountGeneratorList() {
           {d.status.charAt(0) + d.status.slice(1).toLowerCase()}
         </Badge>
       </IndexTable.Cell>
-      <IndexTable.Cell>{formatDate(d.startsAt)}</IndexTable.Cell>
+      <IndexTable.Cell>{formatDate(d.startsAt, timezone)}</IndexTable.Cell>
       <AnalyticsCells data={analytics[d.id]} />
       <IndexTable.Cell>
         <DiscountStatusToggle
