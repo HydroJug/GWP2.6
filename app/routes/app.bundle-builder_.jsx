@@ -1,5 +1,4 @@
 import { json } from "@remix-run/node";
-import { shopTimezoneFrom } from "../utils/shopTime";
 import { useLoaderData, useNavigate } from "@remix-run/react";
 import { useCallback } from "react";
 import { authenticate } from "../shopify.server";
@@ -16,37 +15,24 @@ import {
 } from "@shopify/polaris";
 import { TitleBar } from "@shopify/app-bridge-react";
 import {
-  DISCOUNT_LIST_QUERY,
-  filterDiscountsByFunction,
   statusBadgeTone,
   formatDate,
 } from "../utils/discountList";
 import { useDiscountAnalytics, AnalyticsCells, analyticsHeadings } from "../components/DiscountAnalytics";
 import DiscountStatusToggle from "../components/DiscountStatusToggle";
+import DiscountListBanners from "../components/DiscountListBanners";
+import { loadDiscountList } from "../lib/appDiscounts.server";
 
 export const loader = async ({ request }) => {
   const { admin } = await authenticate.admin(request);
 
-  const [fnRes, listRes] = await Promise.all([
-    admin.graphql(`query { shop { ianaTimezone } shopifyFunctions(first: 25) { nodes { id title apiType } } }`),
-    admin.graphql(DISCOUNT_LIST_QUERY),
-  ]);
+  const { discounts, pageData } = await loadDiscountList(admin, { matchFunction: (f) => f.title === "Bundle Builder" });
 
-  const fnData = await fnRes.json();
-  const timezone = shopTimezoneFrom(fnData);
-  const allFns = (fnData.data?.shopifyFunctions?.nodes ?? [])
-    .filter((f) => f.title === "Bundle Builder" && f.apiType === "discount");
-  const functionId = allFns.length ? allFns[allFns.length - 1].id : null;
-  const allFunctionIds = allFns.map((f) => f.id);
-
-  const listData = await listRes.json();
-  const discounts = filterDiscountsByFunction(listData.data, allFunctionIds);
-
-  return json({ functionId, discounts, timezone });
+  return json({ ...pageData, discounts });
 };
 
 export default function BundleBuilderList() {
-  const { functionId, discounts, timezone } = useLoaderData();
+  const { functionId, functionsLoaded, discounts, timezone, loadError, loadNotice } = useLoaderData();
   const navigate = useNavigate();
   const goToCreate = useCallback(() => navigate("/app/bundle-builder/new"), [navigate]);
   const analytics = useDiscountAnalytics(discounts);
@@ -99,21 +85,18 @@ export default function BundleBuilderList() {
     >
       <TitleBar title="Bundle Builder" />
 
-      {!functionId && (
-        <Box paddingBlockEnd="400">
-          <Banner tone="warning">
-            <Text variant="bodyMd">
-              The Bundle Builder function is not deployed yet. Run{" "}
-              <code>shopify app deploy</code>, then refresh.
-            </Text>
-          </Banner>
-        </Box>
-      )}
+      <DiscountListBanners
+        functionName="Bundle Builder"
+        functionId={functionId}
+        functionsLoaded={functionsLoaded}
+        loadError={loadError}
+        loadNotice={loadNotice}
+      />
 
       <Layout>
         <Layout.Section>
           <Card padding="0">
-            {discounts.length === 0 ? (
+            {discounts.length === 0 && !loadError ? (
               <EmptyState
                 heading="No bundle discounts yet"
                 action={{ content: "Create discount", onAction: goToCreate }}

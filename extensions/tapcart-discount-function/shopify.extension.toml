@@ -26,6 +26,10 @@ description = "Provides app-exclusive discounts for customers shopping through t
   command = ""
   path = "dist/function.wasm"
 
+  [extensions.ui.paths]
+  create = "/app/tapcart/new"
+  details = "/app/tapcart/:id"
+
   [extensions.settings]
   [[extensions.settings.fields]]
   key = "discount_method"
