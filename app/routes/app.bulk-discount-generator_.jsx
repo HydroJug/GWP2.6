@@ -1,5 +1,4 @@
 import { json } from "@remix-run/node";
-import { shopTimezoneFrom } from "../utils/shopTime";
 import { useLoaderData, useNavigate } from "@remix-run/react";
 import { useCallback } from "react";
 import { authenticate } from "../shopify.server";
@@ -18,11 +17,10 @@ import { TitleBar } from "@shopify/app-bridge-react";
 import { statusBadgeTone, formatDate } from "../utils/discountList";
 import { useDiscountAnalytics, AnalyticsCells, analyticsHeadings } from "../components/DiscountAnalytics";
 import DiscountStatusToggle from "../components/DiscountStatusToggle";
+import DiscountListBanners from "../components/DiscountListBanners";
+import { loadDiscountList } from "../lib/appDiscounts.server";
 
-const BULK_LIST_QUERY = `
-  query BulkDiscountList {
-    discountNodes(first: 250, sortKey: CREATED_AT, reverse: true) {
-      nodes {
+const BULK_NODE_FIELDS = `
         id
         metafield(namespace: "bulk_discount", key: "config") { value }
         discount {
@@ -35,27 +33,15 @@ const BULK_LIST_QUERY = `
             appDiscountType { functionId }
           }
         }
-      }
-    }
-  }
 `;
 
 export const loader = async ({ request }) => {
   const { admin } = await authenticate.admin(request);
 
-  const [fnRes, listRes] = await Promise.all([
-    admin.graphql(`query { shop { ianaTimezone } shopifyFunctions(first: 25) { nodes { id title apiType } } }`),
-    admin.graphql(BULK_LIST_QUERY),
-  ]);
+  const list = await loadDiscountList(admin, { matchFunction: (f) => f.title === "Bulk Discount Generator", nodeFields: BULK_NODE_FIELDS });
+  const idSet = new Set(list.functionIds);
 
-  const fnData = await fnRes.json();
-  const timezone = shopTimezoneFrom(fnData);
-  const allFns = (fnData.data?.shopifyFunctions?.nodes ?? [])
-    .filter((f) => f.apiType === "discount" && f.title === "Bulk Discount Generator");
-  const functionId = allFns.length ? allFns[allFns.length - 1].id : null;
-  const idSet = new Set(allFns.map((f) => f.id));
-
-  const nodes = (await listRes.json()).data?.discountNodes?.nodes ?? [];
+  const nodes = list.nodes;
   const discounts = nodes
     .filter((n) => n.discount?.appDiscountType?.functionId && idSet.has(n.discount.appDiscountType.functionId))
     .map((n) => {
@@ -77,11 +63,11 @@ export const loader = async ({ request }) => {
     })
     .sort((a, b) => new Date(b.startsAt) - new Date(a.startsAt));
 
-  return json({ functionId, discounts, timezone });
+  return json({ ...list.pageData, discounts });
 };
 
 export default function BulkDiscountGeneratorList() {
-  const { functionId, discounts, timezone } = useLoaderData();
+  const { functionId, functionsLoaded, discounts, timezone, loadError, loadNotice } = useLoaderData();
   const navigate = useNavigate();
   const goToCreate = useCallback(() => navigate("/app/bulk-discount-generator/new"), [navigate]);
   const analytics = useDiscountAnalytics(discounts);
@@ -132,7 +118,7 @@ export default function BulkDiscountGeneratorList() {
     >
       <TitleBar title="Bulk Discount Generator" />
 
-      {!functionId && (
+      {!functionId && functionsLoaded && (
         <Box paddingBlockEnd="400">
           <Banner tone="warning">
             <Text variant="bodyMd">
@@ -143,10 +129,12 @@ export default function BulkDiscountGeneratorList() {
         </Box>
       )}
 
+      <DiscountListBanners loadError={loadError} loadNotice={loadNotice} />
+
       <Layout>
         <Layout.Section>
           <Card padding="0">
-            {discounts.length === 0 ? (
+            {discounts.length === 0 && !loadError ? (
               <EmptyState
                 heading="No bulk price rules yet"
                 action={{ content: "Create price rule", onAction: goToCreate }}

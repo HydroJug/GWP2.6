@@ -1,5 +1,4 @@
 import { json } from "@remix-run/node";
-import { shopTimezoneFrom } from "../utils/shopTime";
 import { useLoaderData, useNavigate } from "@remix-run/react";
 import { useCallback } from "react";
 import { authenticate } from "../shopify.server";
@@ -16,7 +15,6 @@ import {
 } from "@shopify/polaris";
 import { TitleBar } from "@shopify/app-bridge-react";
 import {
-  DISCOUNT_LIST_QUERY,
   filterDiscountsByFunction,
   statusBadgeTone,
   formatDate,
@@ -27,35 +25,23 @@ import {
   analyticsHeadings,
 } from "../components/DiscountAnalytics";
 import DiscountStatusToggle from "../components/DiscountStatusToggle";
+import DiscountListBanners from "../components/DiscountListBanners";
+import { loadDiscountList } from "../lib/appDiscounts.server";
 
 const FUNCTION_TITLE = "Discount by Line Item Property";
 
 export const loader = async ({ request }) => {
   const { admin } = await authenticate.admin(request);
 
-  const [fnRes, listRes] = await Promise.all([
-    admin.graphql(
-      `query { shop { ianaTimezone } shopifyFunctions(first: 25) { nodes { id title apiType } } }`
-    ),
-    admin.graphql(DISCOUNT_LIST_QUERY),
-  ]);
+  const list = await loadDiscountList(admin, { matchFunction: (f) => f.title === FUNCTION_TITLE });
 
-  const fnData = await fnRes.json();
-  const timezone = shopTimezoneFrom(fnData);
-  const allFns = (fnData.data?.shopifyFunctions?.nodes ?? []).filter(
-    (f) => f.title === FUNCTION_TITLE && f.apiType === "discount"
-  );
-  const functionId = allFns.length ? allFns[allFns.length - 1].id : null;
-  const allFunctionIds = allFns.map((f) => f.id);
+  const discounts = filterDiscountsByFunction(list.nodes, list.functionIds);
 
-  const listData = await listRes.json();
-  const discounts = filterDiscountsByFunction(listData.data, allFunctionIds);
-
-  return json({ functionId, discounts, timezone });
+  return json({ ...list.pageData, discounts });
 };
 
 export default function LinePropertyDiscountList() {
-  const { functionId, discounts, timezone } = useLoaderData();
+  const { functionId, functionsLoaded, discounts, timezone, loadError, loadNotice } = useLoaderData();
   const navigate = useNavigate();
   const goToCreate = useCallback(
     () => navigate("/app/discount-by-line-property/new"),
@@ -104,7 +90,7 @@ export default function LinePropertyDiscountList() {
     >
       <TitleBar title="Discount by Line Item Property" />
 
-      {!functionId && (
+      {!functionId && functionsLoaded && (
         <Box paddingBlockEnd="400">
           <Banner tone="warning">
             <Text variant="bodyMd">
@@ -115,10 +101,12 @@ export default function LinePropertyDiscountList() {
         </Box>
       )}
 
+      <DiscountListBanners loadError={loadError} loadNotice={loadNotice} />
+
       <Layout>
         <Layout.Section>
           <Card padding="0">
-            {discounts.length === 0 ? (
+            {discounts.length === 0 && !loadError ? (
               <EmptyState
                 heading="No discounts yet"
                 action={{ content: "Create discount", onAction: goToCreate }}

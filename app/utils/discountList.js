@@ -2,45 +2,14 @@
  * Shared utilities for querying and displaying app discounts.
  */
 
-export const DISCOUNT_LIST_QUERY = `
-  query DiscountList {
-    discountNodes(first: 250, sortKey: CREATED_AT, reverse: true) {
-      nodes {
-        id
-        discount {
-          ... on DiscountAutomaticApp {
-            title
-            status
-            startsAt
-            endsAt
-            appDiscountType { functionId }
-          }
-          ... on DiscountCodeApp {
-            title
-            status
-            startsAt
-            endsAt
-            codes(first: 1) { edges { node { code } } }
-            appDiscountType { functionId }
-            usageLimit
-            appliesOncePerCustomer
-          }
-        }
-      }
-    }
-  }
-`;
-
 /**
- * Filter raw GraphQL discount list results to only those belonging to given functionId(s).
+ * Keep only the discount nodes (from loadDiscountList) that belong to the given functionId(s).
  * Accepts a single ID string or an array of IDs to handle multiple function versions.
  */
-export function filterDiscountsByFunction(data, functionIds) {
-  if (!functionIds || !data) return [];
+export function filterDiscountsByFunction(nodes, functionIds) {
+  if (!functionIds || !nodes) return [];
   const idSet = new Set(Array.isArray(functionIds) ? functionIds : [functionIds]);
   if (idSet.size === 0) return [];
-
-  const nodes = data.discountNodes?.nodes ?? [];
 
   return nodes
     .filter((n) => {

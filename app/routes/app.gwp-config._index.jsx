@@ -1,5 +1,4 @@
 import { json } from "@remix-run/node";
-import { shopTimezoneFrom } from "../utils/shopTime";
 import { useLoaderData, useNavigate } from "@remix-run/react";
 import { useCallback } from "react";
 import { authenticate } from "../shopify.server";
@@ -16,30 +15,21 @@ import {
 } from "@shopify/polaris";
 import { TitleBar } from "@shopify/app-bridge-react";
 import {
-  DISCOUNT_LIST_QUERY,
   filterDiscountsByFunction,
   statusBadgeTone,
   formatDate,
 } from "../utils/discountList";
 import { isGwpDiscountFunction, syncGWPActiveState } from "../lib/storage.server";
 import DiscountStatusToggle from "../components/DiscountStatusToggle";
+import DiscountListBanners from "../components/DiscountListBanners";
+import { loadDiscountList } from "../lib/appDiscounts.server";
 
 export const loader = async ({ request }) => {
   const { admin, session } = await authenticate.admin(request);
 
-  const [fnRes, listRes] = await Promise.all([
-    admin.graphql(`query { shop { ianaTimezone } shopifyFunctions(first: 25) { nodes { id title apiType } } }`),
-    admin.graphql(DISCOUNT_LIST_QUERY),
-  ]);
+  const list = await loadDiscountList(admin, { matchFunction: isGwpDiscountFunction });
 
-  const fnData = await fnRes.json();
-  const timezone = shopTimezoneFrom(fnData);
-  const gwpFns = (fnData.data?.shopifyFunctions?.nodes ?? []).filter(isGwpDiscountFunction);
-  const functionId = gwpFns.length ? gwpFns[gwpFns.length - 1].id : null;
-  const allFunctionIds = gwpFns.map((f) => f.id);
-
-  const listData = await listRes.json();
-  const discounts = filterDiscountsByFunction(listData.data, allFunctionIds);
+  const discounts = filterDiscountsByFunction(list.nodes, list.functionIds);
 
   // Keep the storefront's GWP active-state in sync with live discount status.
   // The discounts/* webhooks handle most changes; this is a backstop for cases
@@ -50,11 +40,11 @@ export const loader = async ({ request }) => {
     console.error("Failed to sync GWP isActive:", e);
   }
 
-  return json({ functionId, discounts, timezone });
+  return json({ ...list.pageData, discounts });
 };
 
 export default function GWPConfigIndex() {
-  const { functionId, discounts, timezone } = useLoaderData();
+  const { functionId, functionsLoaded, discounts, timezone, loadError, loadNotice } = useLoaderData();
   const navigate = useNavigate();
   const goToCreate = useCallback(() => navigate("/app/gwp-config/new"), [navigate]);
 
@@ -98,7 +88,7 @@ export default function GWPConfigIndex() {
     >
       <TitleBar title="Gift with Purchase" />
 
-      {!functionId && (
+      {!functionId && functionsLoaded && (
         <Box paddingBlockEnd="400">
           <Banner tone="warning">
             <Text variant="bodyMd">
@@ -109,10 +99,12 @@ export default function GWPConfigIndex() {
         </Box>
       )}
 
+      <DiscountListBanners loadError={loadError} loadNotice={loadNotice} />
+
       <Layout>
         <Layout.Section>
           <Card padding="0">
-            {discounts.length === 0 ? (
+            {discounts.length === 0 && !loadError ? (
               <EmptyState
                 heading="No GWP discounts yet"
                 action={{ content: "Create GWP discount", onAction: goToCreate }}
