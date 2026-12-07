@@ -152,8 +152,9 @@ export const loader = async ({ request, params }) => {
       zId: config.zId ?? null,
       zLabel: config.zLabel ?? null,
       zImage: config.zImage ?? null,
-      minQuantityX: config.minQuantityX?.toString() ?? "1",
-      minQuantityY: config.minQuantityY?.toString() ?? "1",
+      // Amount rules store an unreachable quantity (see the action); show 1.
+      minQuantityX: config.xMode === "amount" ? "1" : config.minQuantityX?.toString() ?? "1",
+      minQuantityY: config.yMode === "amount" ? "1" : config.minQuantityY?.toString() ?? "1",
       xMode: config.xMode ?? "quantity",
       yMode: config.yMode ?? "quantity",
       minAmountX: config.minAmountX?.toString() ?? "",
@@ -164,6 +165,8 @@ export const loader = async ({ request, params }) => {
 };
 
 // ── Action ────────────────────────────────────────────────────────────────────
+
+const UNREACHABLE_QUANTITY = 1000000;
 
 export const action = async ({ request, params }) => {
   const { admin } = await authenticate.admin(request);
@@ -217,8 +220,12 @@ export const action = async ({ request, params }) => {
 
   const config = {
     title,
-    minQuantityX,
-    minQuantityY,
+    // A function build from before purchase amounts reads only these
+    // quantities. Saving an unreachable one for amount rules means such a
+    // build gives no gift, instead of a gift for any single item, if a rule
+    // is saved before the new function is deployed.
+    minQuantityX: xMode === "amount" ? UNREACHABLE_QUANTITY : minQuantityX,
+    minQuantityY: yMode === "amount" ? UNREACHABLE_QUANTITY : minQuantityY,
     xMode,
     yMode,
     ...(xMode === "amount" ? { minAmountX } : {}),

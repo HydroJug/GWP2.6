@@ -2,7 +2,7 @@ import { json } from "@remix-run/node";
 import { useLoaderData, useFetcher } from "@remix-run/react";
 import { authenticate } from "../shopify.server";
 import { useState, useEffect, useCallback } from "react";
-import { useAppBridge } from "@shopify/app-bridge-react";
+import { useAppBridge, TitleBar } from "@shopify/app-bridge-react";
 import {
   Page,
   Layout,
@@ -22,7 +22,6 @@ import {
   Badge,
 } from "@shopify/polaris";
 import { ImageIcon } from "@shopify/polaris-icons";
-import { TitleBar } from "@shopify/app-bridge-react";
 import DateTimePicker from "../components/DateTimePicker";
 import { shopTimezoneFrom, getShopTimezone, toShopLocal, fromShopLocal, nowInShop, zoneLabel, TIMEZONE_ERROR } from "../utils/shopTime";
 import DiscountStatusToggle from "../components/DiscountStatusToggle";
