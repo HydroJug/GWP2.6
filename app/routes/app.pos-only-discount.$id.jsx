@@ -26,6 +26,8 @@ import { TitleBar } from "@shopify/app-bridge-react";
 import DateTimePicker from "../components/DateTimePicker";
 import { shopTimezoneFrom, getShopTimezone, toShopLocal, fromShopLocal, nowInShop, zoneLabel, TIMEZONE_ERROR } from "../utils/shopTime";
 import DiscountStatusToggle from "../components/DiscountStatusToggle";
+import CombinationsCard from "../components/CombinationsCard";
+import { NO_COMBINATIONS, appendCombinations, combinationsFromDiscount, combinationsFromForm } from "../utils/combinations";
 
 // ── Loader ────────────────────────────────────────────────────────────────────
 
@@ -64,7 +66,7 @@ export const loader = async ({ request, params }) => {
           id
           metafield(namespace: "pos_only", key: "config") { value }
           automaticDiscount {
-            ... on DiscountAutomaticApp { discountId title status startsAt endsAt }
+            ... on DiscountAutomaticApp { discountId title status startsAt endsAt combinesWith { orderDiscounts productDiscounts shippingDiscounts } }
           }
         }
       }`,
@@ -85,7 +87,7 @@ export const loader = async ({ request, params }) => {
           metafield(namespace: "pos_only", key: "config") { value }
           codeDiscount {
             ... on DiscountCodeApp {
-              discountId title status startsAt endsAt
+              discountId title status startsAt endsAt combinesWith { orderDiscounts productDiscounts shippingDiscounts }
               usageLimit appliesOncePerCustomer
               codes(first: 1) { edges { node { code } } }
             }
@@ -120,6 +122,7 @@ export const loader = async ({ request, params }) => {
       endsAt: toShopLocal(d.endsAt, timezone),
       usageLimit: d.usageLimit?.toString() ?? "",
       appliesOncePerCustomer: d.appliesOncePerCustomer ?? false,
+      combinations: combinationsFromDiscount(d, NO_COMBINATIONS),
       discountValueType: config.discountValueType ?? "percentage",
       discountValue: config.discountValue ?? "",
       minimumOrderAmount: config.minimumOrderAmount ?? "",
@@ -194,6 +197,7 @@ export const action = async ({ request, params }) => {
 
   const metafields = [configMetafield];
   const discountClasses = discountScope === "product" ? ["PRODUCT"] : ["ORDER"];
+  const combinesWith = combinationsFromForm(formData, NO_COMBINATIONS);
 
   try {
     let createdDiscountId;
@@ -206,7 +210,7 @@ export const action = async ({ request, params }) => {
               userErrors { field message }
             }
           }`,
-          { variables: { id: discountId, d: { title, functionId, startsAt, ...(endsAt ? { endsAt } : {}), discountClasses, metafields } } }
+          { variables: { id: discountId, d: { title, functionId, combinesWith, startsAt, ...(endsAt ? { endsAt } : {}), discountClasses, metafields } } }
         );
         const data = await response.json();
         const errors = data.data?.discountAutomaticAppUpdate?.userErrors ?? [];
@@ -221,7 +225,7 @@ export const action = async ({ request, params }) => {
               userErrors { field message }
             }
           }`,
-          { variables: { id: discountId, d: { title, functionId, startsAt, ...(endsAt ? { endsAt } : {}), discountClasses, usageLimit: usageLimit ? parseInt(usageLimit) : null, appliesOncePerCustomer, metafields } } }
+          { variables: { id: discountId, d: { title, functionId, combinesWith, startsAt, ...(endsAt ? { endsAt } : {}), discountClasses, usageLimit: usageLimit ? parseInt(usageLimit) : null, appliesOncePerCustomer, metafields } } }
         );
         const data = await response.json();
         const errors = data.data?.discountCodeAppUpdate?.userErrors ?? [];
@@ -238,7 +242,7 @@ export const action = async ({ request, params }) => {
               userErrors { field message }
             }
           }`,
-          { variables: { d: { title, functionId, startsAt, ...(endsAt ? { endsAt } : {}), discountClasses, metafields } } }
+          { variables: { d: { title, functionId, combinesWith, startsAt, ...(endsAt ? { endsAt } : {}), discountClasses, metafields } } }
         );
         const data = await response.json();
         const errors = data.data?.discountAutomaticAppCreate?.userErrors ?? [];
@@ -253,7 +257,7 @@ export const action = async ({ request, params }) => {
               userErrors { field message }
             }
           }`,
-          { variables: { d: { title, code, functionId, startsAt, ...(endsAt ? { endsAt } : {}), discountClasses, usageLimit: usageLimit ? parseInt(usageLimit) : null, appliesOncePerCustomer, metafields } } }
+          { variables: { d: { title, code, functionId, combinesWith, startsAt, ...(endsAt ? { endsAt } : {}), discountClasses, usageLimit: usageLimit ? parseInt(usageLimit) : null, appliesOncePerCustomer, metafields } } }
         );
         const data = await response.json();
         const errors = data.data?.discountCodeAppCreate?.userErrors ?? [];
@@ -347,6 +351,7 @@ export default function PosOnlyDiscountForm() {
 
   const [form, setForm] = useState(() => isEditing ? buildFromDiscount(discount) : buildEmpty(timezone));
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [combinations, setCombinations] = useState(() => discount?.combinations ?? NO_COMBINATIONS);
   const set = useCallback((k, v) => setForm((f) => ({ ...f, [k]: v })), []);
 
   // ── Resource pickers ────────────────────────────────────────────────────
@@ -444,9 +449,10 @@ export default function PosOnlyDiscountForm() {
     data.append("appliesTo", form.appliesTo[0]);
     data.append("selectedProducts", JSON.stringify(form.selectedProducts));
     data.append("selectedCollections", JSON.stringify(form.selectedCollections));
+    appendCombinations(data, combinations);
     data.append("functionId", functionId ?? "");
     fetcher.submit(data, { method: "POST" });
-  }, [form, fetcher, functionId, shopify, isEditing, discount]);
+  }, [combinations, form, fetcher, functionId, shopify, isEditing, discount]);
 
   if (notFound) return (
     <Page backAction={{ content: "All discounts", url: "/app/pos-only-discount" }} title="Not found">
@@ -678,6 +684,8 @@ export default function PosOnlyDiscountForm() {
                 </InlineStack>
               </BlockStack>
             </Card>
+
+            <CombinationsCard value={combinations} onChange={setCombinations} />
 
             <Card>
               <BlockStack gap="400">

@@ -23,6 +23,8 @@ import { PlusIcon, DeleteIcon } from "@shopify/polaris-icons";
 import DateTimePicker from "../components/DateTimePicker";
 import { shopTimezoneFrom, getShopTimezone, toShopLocal, fromShopLocal, nowInShop, zoneLabel, TIMEZONE_ERROR } from "../utils/shopTime";
 import DiscountStatusToggle from "../components/DiscountStatusToggle";
+import CombinationsCard from "../components/CombinationsCard";
+import { ALL_COMBINATIONS, appendCombinations, combinationsFromDiscount, combinationsFromForm } from "../utils/combinations";
 
 // ── Loader ────────────────────────────────────────────────────────────────────
 
@@ -62,7 +64,7 @@ export const loader = async ({ request, params }) => {
           id
           metafield(namespace: "buy_more_save_more", key: "config") { value }
           automaticDiscount {
-            ... on DiscountAutomaticApp { discountId title status startsAt endsAt }
+            ... on DiscountAutomaticApp { discountId title status startsAt endsAt combinesWith { orderDiscounts productDiscounts shippingDiscounts } }
           }
         }
       }`,
@@ -84,7 +86,7 @@ export const loader = async ({ request, params }) => {
           metafield(namespace: "buy_more_save_more", key: "config") { value }
           codeDiscount {
             ... on DiscountCodeApp {
-              discountId title status startsAt endsAt
+              discountId title status startsAt endsAt combinesWith { orderDiscounts productDiscounts shippingDiscounts }
               usageLimit appliesOncePerCustomer
               codes(first: 1) { edges { node { code } } }
             }
@@ -118,6 +120,7 @@ export const loader = async ({ request, params }) => {
       endsAt: toShopLocal(d.endsAt, timezone),
       usageLimit: d.usageLimit?.toString() ?? "",
       appliesOncePerCustomer: d.appliesOncePerCustomer ?? false,
+      combinations: combinationsFromDiscount(d, ALL_COMBINATIONS),
       targetType: config.targetType ?? "collection",
       targetId: config.targetId ?? null,
       targetLabel: config.targetLabel ?? null,
@@ -234,7 +237,7 @@ export const action = async ({ request, params }) => {
     startsAt,
     ...(endsAt ? { endsAt } : {}),
     discountClasses: ["PRODUCT"],
-    combinesWith: { orderDiscounts: true, productDiscounts: true, shippingDiscounts: true },
+    combinesWith: combinationsFromForm(formData, ALL_COMBINATIONS),
   };
 
   try {
@@ -483,6 +486,7 @@ export default function BuyMoreSaveMoreForm() {
 
   const [form, setForm] = useState(() => isEditing ? buildFromDiscount(discount) : buildEmpty(timezone));
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [combinations, setCombinations] = useState(() => discount?.combinations ?? ALL_COMBINATIONS);
   const set = useCallback((k, v) => setForm((f) => ({ ...f, [k]: v })), []);
 
   // Target picker state
@@ -557,9 +561,10 @@ export default function BuyMoreSaveMoreForm() {
     data.append("endDateTime", form.endDateTime);
     data.append("usageLimit", form.usageLimit);
     data.append("appliesOncePerCustomer", String(form.appliesOncePerCustomer));
+    appendCombinations(data, combinations);
     data.append("functionId", functionId ?? "");
     fetcher.submit(data, { method: "POST" });
-  }, [form, tiers, selected, pickerType, fetcher, functionId, shopify, isEditing, discount]);
+  }, [combinations, form, tiers, selected, pickerType, fetcher, functionId, shopify, isEditing, discount]);
 
   if (notFound) return (
     <Page backAction={{ content: "All discounts", url: "/app/buy-more-save-more" }} title="Not found">
@@ -684,6 +689,8 @@ export default function BuyMoreSaveMoreForm() {
                 </Text>
               </BlockStack>
             </Card>
+
+            <CombinationsCard value={combinations} onChange={setCombinations} />
 
             <Card>
               <BlockStack gap="400">

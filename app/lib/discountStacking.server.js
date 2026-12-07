@@ -198,15 +198,20 @@ export async function setStacksWithFreeEtch(admin, discount, enabled) {
   }
 }
 
-/** combinesWith and tags for a free etch discount's own create/update input. */
-export function freeEtchStackingInput() {
+/**
+ * combinesWith and tags for a free etch discount's own create/update input.
+ * Same-line stacking needs productDiscounts, so it's dropped when that's off.
+ */
+export function freeEtchStackingInput(combinations) {
   return {
     tags: [FREE_ETCH_TAG],
     combinesWith: {
-      orderDiscounts: true,
-      productDiscounts: true,
-      shippingDiscounts: true,
-      productDiscountsWithTagsOnSameCartLine: { add: [STACKS_WITH_TAG] },
+      orderDiscounts: combinations.orderDiscounts,
+      productDiscounts: combinations.productDiscounts,
+      shippingDiscounts: combinations.shippingDiscounts,
+      productDiscountsWithTagsOnSameCartLine: combinations.productDiscounts
+        ? { add: [STACKS_WITH_TAG] }
+        : { remove: [STACKS_WITH_TAG] },
     },
   };
 }

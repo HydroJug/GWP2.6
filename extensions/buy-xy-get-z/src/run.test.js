@@ -71,16 +71,63 @@ describe('buy XY get Z', () => {
     }
   });
 
+  it('can require a purchase amount with no second rule', () => {
+    // Spend $45 on cups, get a $9.99 lid free.
+    const config = {
+      xType: 'collection', xId: 'cups', xMode: 'amount', minAmountX: 45,
+      yMode: 'none',
+      zType: 'product', zId: 'lid', maxFreeQty: 1,
+    };
+    const lid = line('lid', 'lid', 1, { inCups: false, price: '9.99' });
+    expect(freeTargets(run(input([line('sport', 'sport', 1, { price: '44.99' }), lid], config)))).toEqual([]);
+    expect(freeTargets(run(input([line('sport', 'sport', 1, { price: '45.00' }), lid], config))))
+      .toEqual([{ cartLine: { id: 'lid', quantity: 1 } }]);
+  });
+
+  it('does not count the gift toward the purchase amount', () => {
+    // The lid is a cup here too; $40 + $10 lid only reaches $45 with the lid.
+    const config = {
+      xType: 'collection', xId: 'cups', xMode: 'amount', minAmountX: 45,
+      yMode: 'none',
+      zType: 'product', zId: 'lid', maxFreeQty: 1,
+    };
+    const lines = [line('sport', 'sport', 1, { price: '40.00' }), line('lid', 'lid', 1, { price: '10.00' })];
+    expect(run(input(lines, config)).operations).toEqual([]);
+  });
+
+  it('converts the purchase amount to the cart currency', () => {
+    const config = {
+      xType: 'collection', xId: 'cups', xMode: 'amount', minAmountX: 45,
+      yMode: 'none',
+      zType: 'product', zId: 'lid', maxFreeQty: 1,
+    };
+    // $45 shop currency at 1.5 = 67.50 in the cart's currency.
+    const lid = line('lid', 'lid', 1, { inCups: false, price: '15.00' });
+    const at = (price) => ({ ...input([line('sport', 'sport', 1, { price }), lid], config), presentmentCurrencyRate: '1.5' });
+    expect(run(at('67.49')).operations).toEqual([]);
+    expect(freeCount(run(at('67.50')))).toBe(1);
+  });
+
   it('gives the most gifts any split of the cart allows', () => {
     // Every product is a different mix of slots; each config sets which
-    // products X, Y and Z accept. Compare against trying every split.
+    // products X, Y and Z accept and how X and Y are measured. Compare
+    // against trying every split.
     const products = ['a', 'b', 'c'];
+    const prices = { a: '10.00', b: '25.00', c: '40.00' };
+    const rules = [
+      { mode: 'quantity', min: 1 },
+      { mode: 'quantity', min: 2 },
+      { mode: 'amount', min: 30 },
+      { mode: 'amount', min: 60 },
+    ];
     const configs = [];
     for (const xs of [['a'], ['a', 'b'], ['a', 'b', 'c']]) {
       for (const ys of [['b'], ['a', 'c'], ['a', 'b', 'c']]) {
         for (const zs of [['a'], ['c'], ['a', 'b']]) {
-          for (const [minQuantityX, minQuantityY, maxFreeQty] of [[1, 1, 1], [2, 1, 2], [1, 2, 3]]) {
-            configs.push({ xs, ys, zs, minQuantityX, minQuantityY, maxFreeQty });
+          for (const x of rules) {
+            for (const y of [...rules, { mode: 'none' }]) {
+              for (const maxFreeQty of [1, 2]) configs.push({ xs, ys, zs, x, y, maxFreeQty });
+            }
           }
         }
       }
@@ -89,17 +136,19 @@ describe('buy XY get Z', () => {
     for (const c of configs) {
       const config = {
         xType: 'collection', yType: 'collection', zType: 'collection',
-        minQuantityX: c.minQuantityX, minQuantityY: c.minQuantityY, maxFreeQty: c.maxFreeQty,
+        xMode: c.x.mode, minQuantityX: c.x.min, minAmountX: c.x.min,
+        yMode: c.y.mode, minQuantityY: c.y.min, minAmountY: c.y.min,
+        maxFreeQty: c.maxFreeQty,
       };
       for (let qa = 0; qa <= 3; qa++) {
-        for (let qb = 0; qb <= 3; qb++) {
-          for (let qc = 0; qc <= 3; qc++) {
+        for (let qb = 0; qb <= 2; qb++) {
+          for (let qc = 0; qc <= 2; qc++) {
             const qtys = [qa, qb, qc];
             const lines = products
               .map((p, i) => ({
                 id: p,
                 quantity: qtys[i],
-                cost: { amountPerQuantity: { amount: '10' } },
+                cost: { amountPerQuantity: { amount: prices[p] } },
                 merchandise: {
                   product: { id: p, isX: c.xs.includes(p), isY: c.ys.includes(p), isZ: c.zs.includes(p) },
                 },
@@ -114,21 +163,26 @@ describe('buy XY get Z', () => {
 });
 
 // Most gift units over every way to split each line's units between X, Y,
-// Z and nothing, with X and Y filled.
+// Z and nothing, with X and Y met.
 function bestSplit(lines, c) {
+  const met = (rule, count, value) =>
+    rule.mode === 'none' || (rule.mode === 'amount' ? value >= rule.min : count >= rule.min);
   let best = 0;
-  function go(i, x, y, z) {
+  function go(i, xCount, xValue, yCount, yValue, z) {
     if (i === lines.length) {
-      if (x >= c.minQuantityX && y >= c.minQuantityY) best = Math.max(best, Math.min(z, c.maxFreeQty));
+      if (met(c.x, xCount, xValue) && met(c.y, yCount, yValue)) best = Math.max(best, Math.min(z, c.maxFreeQty));
       return;
     }
-    const { quantity, merchandise: { product: p } } = lines[i];
+    const { quantity, cost, merchandise: { product: p } } = lines[i];
+    const price = parseFloat(cost.amountPerQuantity.amount);
+    const useY = p.isY && c.y.mode !== 'none';
     for (let ux = 0; ux <= (p.isX ? quantity : 0); ux++) {
-      for (let uy = 0; uy <= (p.isY ? quantity - ux : 0); uy++) {
-        go(i + 1, x + ux, y + uy, z + (p.isZ ? quantity - ux - uy : 0));
+      for (let uy = 0; uy <= (useY ? quantity - ux : 0); uy++) {
+        const free = p.isZ ? quantity - ux - uy : 0;
+        go(i + 1, xCount + ux, xValue + ux * price, yCount + uy, yValue + uy * price, z + free);
       }
     }
   }
-  go(0, 0, 0, 0);
+  go(0, 0, 0, 0, 0, 0);
   return best;
 }

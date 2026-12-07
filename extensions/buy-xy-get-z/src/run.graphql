@@ -1,4 +1,5 @@
 query CartInput($collX: [ID!], $collY: [ID!], $collZ: [ID!]) {
+  presentmentCurrencyRate
   cart {
     lines {
       id
