@@ -153,7 +153,9 @@ export const action = async ({ request, params }) => {
   // Assign slot indices to collection items only (max 7 for inAnyCollection)
   const slotMap = new Map();
   let nextSlot = 0;
-  const variablesData = {};
+  // Every slot gets a list: inAnyCollection(ids:) rejects null, and a missing
+  // variable arrives as null.
+  const variablesData = { s0: [], s1: [], s2: [], s3: [], s4: [], s5: [], s6: [] };
   for (const bundle of bundlesDraft) {
     for (const item of bundle.items) {
       if (item.type === "product") continue;

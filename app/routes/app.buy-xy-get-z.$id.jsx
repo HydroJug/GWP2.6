@@ -231,9 +231,9 @@ export const action = async ({ request, params }) => {
   };
 
   const variablesData = {
-    collX: xType === "collection" ? [xId] : null,
-    collY: hasY && yType === "collection" ? [yId] : null,
-    collZ: zType === "collection" ? [zId] : null,
+    collX: xType === "collection" ? [xId] : [],
+    collY: hasY && yType === "collection" ? [yId] : [],
+    collZ: zType === "collection" ? [zId] : [],
   };
 
   const startsAt = startDateTime ? fromShopLocal(startDateTime, timezone) : new Date().toISOString();
