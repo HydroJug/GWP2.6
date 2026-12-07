@@ -7,7 +7,10 @@
  *
  * If a product matches multiple slots (e.g. both X and Z),
  * its quantity is consumed for the buy rule first — only leftover
- * units are eligible for the free gift.
+ * units are eligible for the free gift. Buy slots use lines that
+ * can't be the gift before lines that can, so a gift-eligible item
+ * isn't spent on the buy rule while other qualifying items are in
+ * the cart.
  */
 export function run(input) {
   const configValue = input.discount?.metafield?.value;
@@ -39,25 +42,23 @@ export function run(input) {
     remaining.set(line.id, line.quantity);
   }
 
-  let xNeeded = minQuantityX;
-  for (const line of lines) {
-    if (xNeeded <= 0) break;
-    if (!matchesSlot(line, config.xType, config.xId, 'isX')) continue;
-    const consume = Math.min(remaining.get(line.id), xNeeded);
-    remaining.set(line.id, remaining.get(line.id) - consume);
-    xNeeded -= consume;
-  }
-  if (xNeeded > 0) return { operations: [] };
+  // Lines that can't be the gift come first; order is otherwise unchanged.
+  const isZLine = (line) => matchesSlot(line, config.zType, config.zId, 'isZ');
+  const buyOrder = [...lines.filter((l) => !isZLine(l)), ...lines.filter(isZLine)];
 
-  let yNeeded = minQuantityY;
-  for (const line of lines) {
-    if (yNeeded <= 0) break;
-    if (!matchesSlot(line, config.yType, config.yId, 'isY')) continue;
-    const consume = Math.min(remaining.get(line.id), yNeeded);
-    remaining.set(line.id, remaining.get(line.id) - consume);
-    yNeeded -= consume;
+  function consumeSlot(slotType, slotId, slotFlag, needed) {
+    for (const line of buyOrder) {
+      if (needed <= 0) break;
+      if (!matchesSlot(line, slotType, slotId, slotFlag)) continue;
+      const consume = Math.min(remaining.get(line.id), needed);
+      remaining.set(line.id, remaining.get(line.id) - consume);
+      needed -= consume;
+    }
+    return needed;
   }
-  if (yNeeded > 0) return { operations: [] };
+
+  if (consumeSlot(config.xType, config.xId, 'isX', minQuantityX) > 0) return { operations: [] };
+  if (consumeSlot(config.yType, config.yId, 'isY', minQuantityY) > 0) return { operations: [] };
 
   const zLines = lines
     .filter((line) => matchesSlot(line, config.zType, config.zId, 'isZ') && remaining.get(line.id) > 0)
