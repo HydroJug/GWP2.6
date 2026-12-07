@@ -2,7 +2,7 @@ import { json } from "@remix-run/node";
 import { useLoaderData, useFetcher } from "@remix-run/react";
 import { authenticate } from "../shopify.server";
 import { useState, useEffect, useCallback } from "react";
-import { useAppBridge } from "@shopify/app-bridge-react";
+import { useAppBridge, TitleBar } from "@shopify/app-bridge-react";
 import {
   Page,
   Layout,
@@ -21,10 +21,11 @@ import {
   Badge,
 } from "@shopify/polaris";
 import { DeleteIcon, PlusIcon } from "@shopify/polaris-icons";
-import { TitleBar } from "@shopify/app-bridge-react";
 import DateTimePicker from "../components/DateTimePicker";
 import { shopTimezoneFrom, getShopTimezone, toShopLocal, fromShopLocal, nowInShop, zoneLabel, TIMEZONE_ERROR } from "../utils/shopTime";
 import DiscountStatusToggle from "../components/DiscountStatusToggle";
+import CombinationsCard from "../components/CombinationsCard";
+import { ALL_COMBINATIONS, appendCombinations, combinationsFromDiscount, combinationsFromForm } from "../utils/combinations";
 
 // ── Loader ────────────────────────────────────────────────────────────────────
 
@@ -63,7 +64,7 @@ export const loader = async ({ request, params }) => {
           id
           metafield(namespace: "bundle_builder", key: "config") { value }
           automaticDiscount {
-            ... on DiscountAutomaticApp { discountId title status startsAt endsAt }
+            ... on DiscountAutomaticApp { discountId title status startsAt endsAt combinesWith { orderDiscounts productDiscounts shippingDiscounts } }
           }
         }
       }`,
@@ -80,7 +81,7 @@ export const loader = async ({ request, params }) => {
           metafield(namespace: "bundle_builder", key: "config") { value }
           codeDiscount {
             ... on DiscountCodeApp {
-              discountId title status startsAt endsAt
+              discountId title status startsAt endsAt combinesWith { orderDiscounts productDiscounts shippingDiscounts }
               usageLimit appliesOncePerCustomer
               codes(first: 1) { edges { node { code } } }
             }
@@ -111,6 +112,7 @@ export const loader = async ({ request, params }) => {
       endsAt: toShopLocal(d.endsAt, timezone),
       usageLimit: d.usageLimit?.toString() ?? "",
       appliesOncePerCustomer: d.appliesOncePerCustomer ?? false,
+      combinations: combinationsFromDiscount(d, ALL_COMBINATIONS),
       // For bundle reconstruction — each bundle item stores type/id/label
       bundles: config.bundles ?? [],
     },
@@ -150,7 +152,9 @@ export const action = async ({ request, params }) => {
   // Assign slot indices to collection items only (max 7 for inAnyCollection)
   const slotMap = new Map();
   let nextSlot = 0;
-  const variablesData = {};
+  // Every slot gets a list: inAnyCollection(ids:) rejects null, and a missing
+  // variable arrives as null.
+  const variablesData = { s0: [], s1: [], s2: [], s3: [], s4: [], s5: [], s6: [] };
   for (const bundle of bundlesDraft) {
     for (const item of bundle.items) {
       if (item.type === "product") continue;
@@ -178,7 +182,7 @@ export const action = async ({ request, params }) => {
   const startsAt = startDateTime ? fromShopLocal(startDateTime, timezone) : new Date().toISOString();
   const endsAt = endDateTime ? fromShopLocal(endDateTime, timezone) : null;
   const configJson = JSON.stringify({ bundles: resolvedBundles });
-  const combinesWith = { productDiscounts: true, orderDiscounts: true, shippingDiscounts: true };
+  const combinesWith = combinationsFromForm(formData, ALL_COMBINATIONS);
   const discountClasses = ["PRODUCT"];
 
   const discountInput = {
@@ -385,6 +389,7 @@ export default function BundleBuilderForm() {
   );
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  const [combinations, setCombinations] = useState(() => discount?.combinations ?? ALL_COMBINATIONS);
   const set = useCallback((k, v) => setForm((f) => ({ ...f, [k]: v })), []);
   const updateBundle = useCallback((bid, field, value) => setBundles((prev) => prev.map((b) => b.id === bid ? { ...b, [field]: value } : b)), []);
   const updateItem = useCallback((bid, iid, field, value) => setBundles((prev) => prev.map((b) => b.id !== bid ? b : { ...b, items: b.items.map((item) => item.id === iid ? { ...item, [field]: value } : item) })), []);
@@ -431,10 +436,11 @@ export default function BundleBuilderForm() {
     data.append("endDateTime", form.endDateTime);
     data.append("usageLimit", form.usageLimit);
     data.append("appliesOncePerCustomer", String(form.appliesOncePerCustomer));
+    appendCombinations(data, combinations);
     data.append("functionId", functionId ?? "");
     data.append("bundles", JSON.stringify(bundlesPayload));
     fetcher.submit(data, { method: "POST" });
-  }, [form, bundles, fetcher, functionId, shopify, isEditing, discount]);
+  }, [combinations, form, bundles, fetcher, functionId, shopify, isEditing, discount]);
 
   if (notFound) return (
     <Page backAction={{ content: "All discounts", url: "/app/bundle-builder" }} title="Not found">
@@ -565,6 +571,8 @@ export default function BundleBuilderForm() {
 
               <Button icon={PlusIcon} onClick={addBundle}>Add another bundle</Button>
             </BlockStack>
+
+            <CombinationsCard value={combinations} onChange={setCombinations} />
 
             <Card>
               <BlockStack gap="400">

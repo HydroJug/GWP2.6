@@ -2,7 +2,7 @@ import { json } from "@remix-run/node";
 import { useLoaderData, useFetcher } from "@remix-run/react";
 import { authenticate } from "../shopify.server";
 import { useState, useEffect, useCallback, useRef } from "react";
-import { useAppBridge } from "@shopify/app-bridge-react";
+import { useAppBridge, TitleBar } from "@shopify/app-bridge-react";
 import {
   Page,
   Layout,
@@ -26,10 +26,11 @@ import {
   Badge,
 } from "@shopify/polaris";
 import { ImageIcon } from "@shopify/polaris-icons";
-import { TitleBar } from "@shopify/app-bridge-react";
 import DateTimePicker from "../components/DateTimePicker";
 import { shopTimezoneFrom, getShopTimezone, toShopLocal, fromShopLocal, nowInShop, zoneLabel, TIMEZONE_ERROR } from "../utils/shopTime";
 import DiscountStatusToggle from "../components/DiscountStatusToggle";
+import CombinationsCard from "../components/CombinationsCard";
+import { NO_COMBINATIONS, appendCombinations, combinationsFromDiscount, combinationsFromForm } from "../utils/combinations";
 
 // ── Loader ────────────────────────────────────────────────────────────────────
 
@@ -68,7 +69,7 @@ export const loader = async ({ request, params }) => {
           id
           metafield(namespace: "tapcart", key: "discount_config") { value }
           automaticDiscount {
-            ... on DiscountAutomaticApp { discountId title status startsAt endsAt }
+            ... on DiscountAutomaticApp { discountId title status startsAt endsAt combinesWith { orderDiscounts productDiscounts shippingDiscounts } }
           }
         }
       }`,
@@ -85,7 +86,7 @@ export const loader = async ({ request, params }) => {
           metafield(namespace: "tapcart", key: "discount_config") { value }
           codeDiscount {
             ... on DiscountCodeApp {
-              discountId title status startsAt endsAt
+              discountId title status startsAt endsAt combinesWith { orderDiscounts productDiscounts shippingDiscounts }
               usageLimit appliesOncePerCustomer
               codes(first: 1) { edges { node { code } } }
             }
@@ -115,6 +116,7 @@ export const loader = async ({ request, params }) => {
       endsAt: toShopLocal(d.endsAt, timezone),
       usageLimit: d.usageLimit?.toString() ?? "",
       appliesOncePerCustomer: d.appliesOncePerCustomer ?? false,
+      combinations: combinationsFromDiscount(d, NO_COMBINATIONS),
       status: d.status,
       config: config || {},
     },
@@ -185,6 +187,7 @@ export const action = async ({ request, params }) => {
   };
 
   const discountClasses = ["ORDER", "PRODUCT", "SHIPPING"];
+  const combinesWith = combinationsFromForm(formData, NO_COMBINATIONS);
   const configMetafield = { namespace: "tapcart", key: "discount_config", type: "json", value: JSON.stringify(config) };
   const variablesMetafield = { namespace: "tapcart", key: "variables", type: "json", value: JSON.stringify(variables) };
   const metafields = [configMetafield];
@@ -200,7 +203,7 @@ export const action = async ({ request, params }) => {
               userErrors { field message }
             }
           }`,
-          { variables: { id: discountId, d: { title, functionId, startsAt, ...(endsAt ? { endsAt } : {}), discountClasses, metafields } } }
+          { variables: { id: discountId, d: { title, functionId, combinesWith, startsAt, ...(endsAt ? { endsAt } : {}), discountClasses, metafields } } }
         );
         const data = await res.json();
         const errors = data.data?.discountAutomaticAppUpdate?.userErrors ?? [];
@@ -215,7 +218,7 @@ export const action = async ({ request, params }) => {
               userErrors { field message }
             }
           }`,
-          { variables: { id: discountId, d: { title, functionId, startsAt, ...(endsAt ? { endsAt } : {}), discountClasses, usageLimit: usageLimit ? parseInt(usageLimit) : null, appliesOncePerCustomer, metafields } } }
+          { variables: { id: discountId, d: { title, functionId, combinesWith, startsAt, ...(endsAt ? { endsAt } : {}), discountClasses, usageLimit: usageLimit ? parseInt(usageLimit) : null, appliesOncePerCustomer, metafields } } }
         );
         const data = await res.json();
         const errors = data.data?.discountCodeAppUpdate?.userErrors ?? [];
@@ -232,7 +235,7 @@ export const action = async ({ request, params }) => {
               userErrors { field message }
             }
           }`,
-          { variables: { d: { title, functionId, startsAt, ...(endsAt ? { endsAt } : {}), discountClasses, metafields } } }
+          { variables: { d: { title, functionId, combinesWith, startsAt, ...(endsAt ? { endsAt } : {}), discountClasses, metafields } } }
         );
         const data = await res.json();
         const errors = data.data?.discountAutomaticAppCreate?.userErrors ?? [];
@@ -247,7 +250,7 @@ export const action = async ({ request, params }) => {
               userErrors { field message }
             }
           }`,
-          { variables: { d: { title, code, functionId, startsAt, ...(endsAt ? { endsAt } : {}), discountClasses, usageLimit: usageLimit ? parseInt(usageLimit) : null, appliesOncePerCustomer, metafields } } }
+          { variables: { d: { title, code, functionId, combinesWith, startsAt, ...(endsAt ? { endsAt } : {}), discountClasses, usageLimit: usageLimit ? parseInt(usageLimit) : null, appliesOncePerCustomer, metafields } } }
         );
         const data = await res.json();
         const errors = data.data?.discountCodeAppCreate?.userErrors ?? [];
@@ -392,6 +395,7 @@ export default function TapcartForm() {
 
   const [form, setForm] = useState(() => isEditing ? buildFromDiscount(discount) : buildEmpty(timezone));
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [combinations, setCombinations] = useState(() => discount?.combinations ?? NO_COMBINATIONS);
   const set = useCallback((k, v) => setForm((f) => ({ ...f, [k]: v })), []);
   const customerSearch = useCustomerSearch();
   const [tagInput, setTagInput] = useState("");
@@ -465,6 +469,7 @@ export default function TapcartForm() {
     data.append("discountType", form.discountType[0]);
     data.append("code", form.code);
     data.append("title", form.title);
+    appendCombinations(data, combinations);
     data.append("functionId", functionId ?? "");
     data.append("startDateTime", form.startDateTime);
     data.append("endDateTime", form.endDateTime);
@@ -489,7 +494,7 @@ export default function TapcartForm() {
     data.append("customerTags", JSON.stringify(form.customerTags));
     data.append("appExclusive", String(form.appExclusive));
     fetcher.submit(data, { method: "POST" });
-  }, [form, fetcher, functionId, shopify, isEditing, discount]);
+  }, [combinations, form, fetcher, functionId, shopify, isEditing, discount]);
 
   if (notFound) return (
     <Page backAction={{ content: "Tapcart Discounts", url: "/app/tapcart" }} title="Not found">
@@ -822,6 +827,8 @@ export default function TapcartForm() {
             </Card>
 
             {/* ── Schedule ── */}
+            <CombinationsCard value={combinations} onChange={setCombinations} />
+
             <Card>
               <BlockStack gap="400">
                 <Text as="h2" variant="headingMd">Schedule</Text>

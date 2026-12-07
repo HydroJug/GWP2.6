@@ -23,6 +23,8 @@ import {
 import DateTimePicker from "../components/DateTimePicker";
 import { shopTimezoneFrom, getShopTimezone, toShopLocal, fromShopLocal, nowInShop, zoneLabel, TIMEZONE_ERROR } from "../utils/shopTime";
 import DiscountStatusToggle from "../components/DiscountStatusToggle";
+import CombinationsCard from "../components/CombinationsCard";
+import { ALL_COMBINATIONS, combinationsFromDiscount, combinationsFromForm, appendCombinations } from "../utils/combinations";
 
 // ── Loader ────────────────────────────────────────────────────────────────────
 
@@ -77,6 +79,7 @@ export const loader = async ({ request, params }) => {
           automaticDiscount {
             ... on DiscountAutomaticApp {
               discountId title status startsAt endsAt
+              combinesWith { orderDiscounts productDiscounts shippingDiscounts }
             }
           }
         }
@@ -101,6 +104,7 @@ export const loader = async ({ request, params }) => {
           codeDiscount {
             ... on DiscountCodeApp {
               discountId title status startsAt endsAt
+              combinesWith { orderDiscounts productDiscounts shippingDiscounts }
               usageLimit appliesOncePerCustomer
               codes(first: 1) { edges { node { code } } }
             }
@@ -135,6 +139,7 @@ export const loader = async ({ request, params }) => {
       endsAt: toShopLocal(d.endsAt, timezone),
       usageLimit: d.usageLimit?.toString() ?? "",
       appliesOncePerCustomer: d.appliesOncePerCustomer ?? false,
+      combinations: combinationsFromDiscount(d, ALL_COMBINATIONS),
       xType: config.xType ?? "collection",
       xId: config.xId ?? null,
       xLabel: config.xLabel ?? null,
@@ -147,14 +152,21 @@ export const loader = async ({ request, params }) => {
       zId: config.zId ?? null,
       zLabel: config.zLabel ?? null,
       zImage: config.zImage ?? null,
-      minQuantityX: config.minQuantityX?.toString() ?? "1",
-      minQuantityY: config.minQuantityY?.toString() ?? "1",
+      // Amount rules store an unreachable quantity (see the action); show 1.
+      minQuantityX: config.xMode === "amount" ? "1" : config.minQuantityX?.toString() ?? "1",
+      minQuantityY: config.yMode === "amount" ? "1" : config.minQuantityY?.toString() ?? "1",
+      xMode: config.xMode ?? "quantity",
+      yMode: config.yMode ?? "quantity",
+      minAmountX: config.minAmountX?.toString() ?? "",
+      minAmountY: config.minAmountY?.toString() ?? "",
       maxFreeQty: config.maxFreeQty?.toString() ?? "1",
     },
   });
 };
 
 // ── Action ────────────────────────────────────────────────────────────────────
+
+const UNREACHABLE_QUANTITY = 1000000;
 
 export const action = async ({ request, params }) => {
   const { admin } = await authenticate.admin(request);
@@ -187,6 +199,11 @@ export const action = async ({ request, params }) => {
   const minQuantityX = parseInt(formData.get("minQuantityX") || "1", 10);
   const minQuantityY = parseInt(formData.get("minQuantityY") || "1", 10);
   const maxFreeQty = parseInt(formData.get("maxFreeQty") || "1", 10);
+  const xMode = formData.get("xMode") === "amount" ? "amount" : "quantity";
+  const yModeRaw = formData.get("yMode");
+  const yMode = yModeRaw === "amount" || yModeRaw === "none" ? yModeRaw : "quantity";
+  const minAmountX = parseFloat(formData.get("minAmountX") || "0");
+  const minAmountY = parseFloat(formData.get("minAmountY") || "0");
   const startDateTime = formData.get("startDateTime");
   const endDateTime = formData.get("endDateTime");
   const usageLimit = formData.get("usageLimit");
@@ -194,23 +211,36 @@ export const action = async ({ request, params }) => {
   const functionId = formData.get("functionId");
 
   if (!functionId) return json({ error: "Buy X Buy Y Get Z function is not deployed yet." });
-  if (!xId || !yId || !zId) return json({ error: "Please select a product or collection for all three slots." });
+  if (!xId || !zId || (yMode !== "none" && !yId)) {
+    return json({ error: yMode === "none" ? "Please select a product or collection for X and Z." : "Please select a product or collection for all three slots." });
+  }
+  if (xMode === "amount" && !(minAmountX > 0)) return json({ error: "Enter a minimum purchase amount for X greater than 0." });
+  if (yMode === "amount" && !(minAmountY > 0)) return json({ error: "Enter a minimum purchase amount for Y greater than 0." });
+  const hasY = yMode !== "none";
 
   const config = {
     title,
-    minQuantityX,
-    minQuantityY,
+    // A function build from before purchase amounts reads only these
+    // quantities. Saving an unreachable one for amount rules means such a
+    // build gives no gift, instead of a gift for any single item, if a rule
+    // is saved before the new function is deployed.
+    minQuantityX: xMode === "amount" ? UNREACHABLE_QUANTITY : minQuantityX,
+    minQuantityY: yMode === "amount" ? UNREACHABLE_QUANTITY : minQuantityY,
+    xMode,
+    yMode,
+    ...(xMode === "amount" ? { minAmountX } : {}),
+    ...(yMode === "amount" ? { minAmountY } : {}),
     maxFreeQty,
-    xLabel, yLabel, zLabel,
+    xLabel, yLabel: hasY ? yLabel : null, zLabel,
     xType, xId, xImage,
-    yType, yId, yImage,
+    yType, yId: hasY ? yId : null, yImage: hasY ? yImage : null,
     zType, zId, zImage,
   };
 
   const variablesData = {
-    collX: xType === "collection" ? [xId] : null,
-    collY: yType === "collection" ? [yId] : null,
-    collZ: zType === "collection" ? [zId] : null,
+    collX: xType === "collection" ? [xId] : [],
+    collY: hasY && yType === "collection" ? [yId] : [],
+    collZ: zType === "collection" ? [zId] : [],
   };
 
   const startsAt = startDateTime ? fromShopLocal(startDateTime, timezone) : new Date().toISOString();
@@ -224,7 +254,7 @@ export const action = async ({ request, params }) => {
     startsAt,
     ...(endsAt ? { endsAt } : {}),
     discountClasses: ["PRODUCT"],
-    combinesWith: { orderDiscounts: true, productDiscounts: true, shippingDiscounts: true },
+    combinesWith: combinationsFromForm(formData, ALL_COMBINATIONS),
   };
 
   try {
@@ -382,6 +412,31 @@ function SlotPicker({ label, helpText, pickerType, onPickerTypeChange, selected,
   );
 }
 
+// ── Requirement (minimum quantity or minimum purchase amount) ───────────────
+
+function RequirementFields({ slot, allowNone, mode, onModeChange, quantity, onQuantityChange, amount, onAmountChange }) {
+  const choices = [
+    { label: "Minimum quantity of items", value: "quantity" },
+    { label: "Minimum purchase amount ($)", value: "amount" },
+  ];
+  if (allowNone) choices.push({ label: "No second requirement", value: "none" });
+  return (
+    <BlockStack gap="200">
+      <ChoiceList title={`Customer buys (${slot})`} choices={choices} selected={[mode]} onChange={([v]) => onModeChange(v)} />
+      {mode === "quantity" && (
+        <Box maxWidth="180px">
+          <TextField label={`Minimum quantity of ${slot}`} type="number" value={quantity} onChange={onQuantityChange} min={1} autoComplete="off" />
+        </Box>
+      )}
+      {mode === "amount" && (
+        <Box maxWidth="180px">
+          <TextField label={`Minimum spend on ${slot}`} type="number" prefix="$" value={amount} onChange={onAmountChange} min={0} step={0.01} autoComplete="off" helpText="Before discounts, in your store currency" />
+        </Box>
+      )}
+    </BlockStack>
+  );
+}
+
 // ── Page ──────────────────────────────────────────────────────────────────────
 
 const slots = ["x", "y", "z"];
@@ -391,11 +446,11 @@ function nowLocal(timezone) {
 }
 
 function buildEmptyForm(timezone) {
-  return { discountType: ["automatic"], code: "", title: "", minQuantityX: "1", minQuantityY: "1", maxFreeQty: "1", startDateTime: nowLocal(timezone), endDateTime: "", usageLimit: "1", appliesOncePerCustomer: true };
+  return { discountType: ["automatic"], code: "", title: "", minQuantityX: "1", minQuantityY: "1", xMode: "quantity", yMode: "quantity", minAmountX: "", minAmountY: "", maxFreeQty: "1", startDateTime: nowLocal(timezone), endDateTime: "", usageLimit: "1", appliesOncePerCustomer: true };
 }
 
 function buildFormFromDiscount(d) {
-  return { discountType: [d.discountType], code: d.code, title: d.title, minQuantityX: d.minQuantityX, minQuantityY: d.minQuantityY, maxFreeQty: d.maxFreeQty ?? "1", startDateTime: d.startsAt, endDateTime: d.endsAt, usageLimit: d.usageLimit, appliesOncePerCustomer: d.appliesOncePerCustomer };
+  return { discountType: [d.discountType], code: d.code, title: d.title, minQuantityX: d.minQuantityX, minQuantityY: d.minQuantityY, xMode: d.xMode ?? "quantity", yMode: d.yMode ?? "quantity", minAmountX: d.minAmountX ?? "", minAmountY: d.minAmountY ?? "", maxFreeQty: d.maxFreeQty ?? "1", startDateTime: d.startsAt, endDateTime: d.endsAt, usageLimit: d.usageLimit, appliesOncePerCustomer: d.appliesOncePerCustomer };
 }
 
 function buildSelectedFromDiscount(d) {
@@ -413,6 +468,7 @@ export default function BuyXYGetZForm() {
 
   const [form, setForm] = useState(() => isEditing ? buildFormFromDiscount(discount) : buildEmptyForm(timezone));
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [combinations, setCombinations] = useState(() => discount?.combinations ?? ALL_COMBINATIONS);
 
   const [pickerType, setPickerType] = useState(() => isEditing ? { x: discount.xType, y: discount.yType, z: discount.zType } : { x: "collection", y: "collection", z: "collection" });
   const [selected, setSelected] = useState(() => isEditing ? buildSelectedFromDiscount(discount) : { x: null, y: null, z: null });
@@ -435,7 +491,13 @@ export default function BuyXYGetZForm() {
   }, [fetcher.data, shopify, isEditing, timezone]);
 
   const handleSubmit = useCallback(() => {
-    if (!selected.x || !selected.y || !selected.z) { shopify.toast.show("Please select a product or collection for all three slots.", { isError: true }); return; }
+    const hasY = form.yMode !== "none";
+    if (!selected.x || !selected.z || (hasY && !selected.y)) {
+      shopify.toast.show(hasY ? "Please select a product or collection for all three slots." : "Please select a product or collection for X and Z.", { isError: true });
+      return;
+    }
+    if (form.xMode === "amount" && !(parseFloat(form.minAmountX) > 0)) { shopify.toast.show("Enter a minimum purchase amount for X.", { isError: true }); return; }
+    if (form.yMode === "amount" && !(parseFloat(form.minAmountY) > 0)) { shopify.toast.show("Enter a minimum purchase amount for Y.", { isError: true }); return; }
     if (!form.title.trim()) { shopify.toast.show("Title is required.", { isError: true }); return; }
     if (form.discountType[0] === "code" && !form.code.trim()) { shopify.toast.show("Discount code is required.", { isError: true }); return; }
     setIsSubmitting(true);
@@ -445,6 +507,7 @@ export default function BuyXYGetZForm() {
     data.append("code", form.code);
     data.append("title", form.title);
     slots.forEach((s) => {
+      if (!selected[s]) return;
       data.append(`${s}Type`, pickerType[s]);
       data.append(`${s}Id`, selected[s].id);
       data.append(`${s}Label`, selected[s].title);
@@ -452,14 +515,19 @@ export default function BuyXYGetZForm() {
     });
     data.append("minQuantityX", form.minQuantityX);
     data.append("minQuantityY", form.minQuantityY);
+    data.append("xMode", form.xMode);
+    data.append("yMode", form.yMode);
+    data.append("minAmountX", form.minAmountX);
+    data.append("minAmountY", form.minAmountY);
     data.append("maxFreeQty", form.maxFreeQty);
+    appendCombinations(data, combinations);
     data.append("startDateTime", form.startDateTime);
     data.append("endDateTime", form.endDateTime);
     data.append("usageLimit", form.usageLimit);
     data.append("appliesOncePerCustomer", String(form.appliesOncePerCustomer));
     data.append("functionId", functionId ?? "");
     fetcher.submit(data, { method: "POST" });
-  }, [form, selected, pickerType, fetcher, functionId, shopify, isEditing, discount]);
+  }, [form, selected, pickerType, combinations, fetcher, functionId, shopify, isEditing, discount]);
 
   if (notFound) {
     return (
@@ -470,8 +538,8 @@ export default function BuyXYGetZForm() {
   }
 
   const slotConfig = {
-    x: { label: "Required product / collection X", help: "Customer needs the minimum quantity of this in their cart." },
-    y: { label: "Required product / collection Y", help: "Customer also needs the minimum quantity of this." },
+    x: { label: "Required product / collection X", help: form.xMode === "amount" ? "Customer must spend at least the minimum amount on this." : "Customer needs the minimum quantity of this in their cart." },
+    y: { label: "Required product / collection Y", help: form.yMode === "amount" ? "Customer must also spend at least the minimum amount on this, separately from X." : "Customer also needs the minimum quantity of this, separately from X." },
     z: { label: "Free gift (Z)", help: "Matching items in cart will be made free when X and Y are met." },
   };
 
@@ -520,20 +588,18 @@ export default function BuyXYGetZForm() {
               <BlockStack gap="500">
                 <BlockStack gap="100">
                   <Text as="h2" variant="headingMd">Product requirements</Text>
-                  <Text variant="bodySm" tone="subdued">The customer must meet the minimum quantity of X and Y to unlock the free gift Z.</Text>
+                  <Text variant="bodySm" tone="subdued">The customer must meet the requirement for X{form.yMode !== "none" ? " and Y" : ""} to unlock the free gift Z. An item counts toward only one requirement, and free gifts never count toward a requirement.</Text>
                 </BlockStack>
 
+                <RequirementFields slot="X" mode={form.xMode} onModeChange={(v) => set("xMode", v)} quantity={form.minQuantityX} onQuantityChange={(v) => set("minQuantityX", v)} amount={form.minAmountX} onAmountChange={(v) => set("minAmountX", v)} />
                 <SlotPicker label={slotConfig.x.label} helpText={slotConfig.x.help} pickerType={pickerType.x} onPickerTypeChange={(t) => setPickerType((p) => ({ ...p, x: t }))} selected={selected.x} onSelect={(v) => setSelected((s) => ({ ...s, x: v }))} shopify={shopify} />
-                <Box maxWidth="180px">
-                  <TextField label="Minimum quantity of X" type="number" value={form.minQuantityX} onChange={(v) => set("minQuantityX", v)} min={1} autoComplete="off" />
-                </Box>
 
                 <Divider />
 
-                <SlotPicker label={slotConfig.y.label} helpText={slotConfig.y.help} pickerType={pickerType.y} onPickerTypeChange={(t) => setPickerType((p) => ({ ...p, y: t }))} selected={selected.y} onSelect={(v) => setSelected((s) => ({ ...s, y: v }))} shopify={shopify} />
-                <Box maxWidth="180px">
-                  <TextField label="Minimum quantity of Y" type="number" value={form.minQuantityY} onChange={(v) => set("minQuantityY", v)} min={1} autoComplete="off" />
-                </Box>
+                <RequirementFields slot="Y" allowNone mode={form.yMode} onModeChange={(v) => set("yMode", v)} quantity={form.minQuantityY} onQuantityChange={(v) => set("minQuantityY", v)} amount={form.minAmountY} onAmountChange={(v) => set("minAmountY", v)} />
+                {form.yMode !== "none" && (
+                  <SlotPicker label={slotConfig.y.label} helpText={slotConfig.y.help} pickerType={pickerType.y} onPickerTypeChange={(t) => setPickerType((p) => ({ ...p, y: t }))} selected={selected.y} onSelect={(v) => setSelected((s) => ({ ...s, y: v }))} shopify={shopify} />
+                )}
 
                 <Divider />
 
@@ -543,6 +609,8 @@ export default function BuyXYGetZForm() {
                 </Box>
               </BlockStack>
             </Card>
+
+            <CombinationsCard value={combinations} onChange={setCombinations} />
 
             <Card>
               <BlockStack gap="400">

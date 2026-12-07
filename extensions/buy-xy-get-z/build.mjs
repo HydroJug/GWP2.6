@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { execSync } from 'child_process';
-import { existsSync, mkdirSync, writeFileSync, rmSync, readdirSync, realpathSync } from 'fs';
+import { existsSync, mkdirSync, writeFileSync, rmSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import os from 'os';
+import { findJavy } from '../../scripts/find-javy.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const dist = join(__dirname, 'dist');
@@ -31,36 +32,7 @@ world shopify-function {
 const esbuild = join(__dirname, 'node_modules', '.bin', 'esbuild');
 const bundle  = join(dist, 'function.js');
 
-// Locate javy and plugin from the Shopify CLI installation
-function findCliBase() {
-  try {
-    const shopifyBin = execSync('which shopify', { encoding: 'utf8' }).trim();
-    const realPath = realpathSync(shopifyBin);
-    // npm global install: realPath ends in .../node_modules/@shopify/cli/bin/run.js
-    // Homebrew install: realPath ends in .../libexec/bin/shopify (binary)
-    const directBin = dirname(realPath);
-    // Check if javy is in the direct bin directory (npm install case)
-    if (readdirSync(directBin).some(f => f.startsWith('javy'))) return directBin;
-    // Homebrew: navigate up to libexec then down to the CLI bin
-    const libexec = dirname(dirname(realPath));
-    return join(libexec, 'lib', 'node_modules', '@shopify', 'cli', 'bin');
-  } catch {
-    // Fallback: npm global
-    const npmRoot = execSync('npm root -g', { encoding: 'utf8' }).trim();
-    return join(npmRoot, '@shopify', 'cli', 'bin');
-  }
-}
-
-const cliBase = findCliBase();
-const bins = readdirSync(cliBase);
-const javyName = bins.filter(f => f.startsWith('javy-')).sort().pop();
-const pluginName = bins.filter(f => /^shopify_functions_javy_v\d+\.wasm$/.test(f)).sort().pop();
-
-if (!javyName) throw new Error(`No javy binary found in ${cliBase}`);
-if (!pluginName) throw new Error(`No javy plugin found in ${cliBase}`);
-
-const javy   = join(cliBase, javyName);
-const plugin = join(cliBase, pluginName);
+const { javy, plugin } = findJavy(__dirname);
 
 try {
   execSync(

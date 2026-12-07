@@ -21,6 +21,8 @@ import {
 import DateTimePicker from "../components/DateTimePicker";
 import { shopTimezoneFrom, getShopTimezone, toShopLocal, fromShopLocal, nowInShop, zoneLabel, TIMEZONE_ERROR } from "../utils/shopTime";
 import DiscountStatusToggle from "../components/DiscountStatusToggle";
+import CombinationsCard from "../components/CombinationsCard";
+import { ALL_COMBINATIONS, combinationFields, combinationsFromDiscount, combinationsFromForm } from "../utils/combinations";
 import {
   STACKING_API_VERSION,
   freeEtchStackingInput,
@@ -89,6 +91,7 @@ export const loader = async ({ request, params }) => {
           automaticDiscount {
             ... on DiscountAutomaticApp {
               discountId title status startsAt endsAt
+              combinesWith { orderDiscounts productDiscounts shippingDiscounts }
             }
           }
         }
@@ -113,6 +116,7 @@ export const loader = async ({ request, params }) => {
           codeDiscount {
             ... on DiscountCodeApp {
               discountId title status startsAt endsAt
+              combinesWith { orderDiscounts productDiscounts shippingDiscounts }
               usageLimit appliesOncePerCustomer
               codes(first: 1) { edges { node { code } } }
             }
@@ -150,6 +154,7 @@ export const loader = async ({ request, params }) => {
       status: d.status,
       startsAt: toShopLocal(d.startsAt, timezone),
       endsAt: toShopLocal(d.endsAt, timezone),
+      combinations: combinationsFromDiscount(d, ALL_COMBINATIONS),
       usageLimit: d.usageLimit?.toString() ?? "",
       appliesOncePerCustomer: d.appliesOncePerCustomer ?? false,
       orderMinimum: config.orderMinimum ?? 0,
@@ -203,7 +208,7 @@ export const action = async ({ request, params }) => {
     startsAt,
     ...(endsAt ? { endsAt } : {}),
     discountClasses: ["PRODUCT"],
-    ...freeEtchStackingInput(),
+    ...freeEtchStackingInput(combinationsFromForm(formData, ALL_COMBINATIONS)),
   };
   const gqlOptions = (variables) => ({ variables, apiVersion: STACKING_API_VERSION });
 
@@ -364,6 +369,7 @@ export default function FreeEtchForm() {
     stackable.filter((d) => d.stacks).map((d) => d.id)
   );
   const [stackSearch, setStackSearch] = useState("");
+  const [combinations, setCombinations] = useState(() => discount?.combinations ?? ALL_COMBINATIONS);
 
   useEffect(() => {
     const found = searchFetcher.data?.discounts;
@@ -410,6 +416,7 @@ export default function FreeEtchForm() {
         appliesOncePerCustomer: String(appliesOncePerCustomer),
         discountId: discount?.discountId ?? "",
         stackChanges: JSON.stringify(stackChanges),
+        ...combinationFields(combinations),
       },
       { method: "POST" }
     );
@@ -525,6 +532,8 @@ export default function FreeEtchForm() {
               </BlockStack>
             </Card>
 
+            <CombinationsCard value={combinations} onChange={setCombinations} />
+
             {/* ── Same-item stacking ── */}
             <Card>
               <BlockStack gap="400">
@@ -534,6 +543,14 @@ export default function FreeEtchForm() {
                   also apply to etched items, together with the free etch. Requires
                   Shopify Plus.
                 </Text>
+                {!combinations.productDiscounts && (
+                  <Banner tone="warning">
+                    <p>
+                      Stacking needs &ldquo;Product discounts&rdquo; turned on under Combinations.
+                      With it off, this free etch won&apos;t stack with any discount below.
+                    </p>
+                  </Banner>
+                )}
                 <Text as="p" variant="bodyMd" tone="subdued">
                   This list is shared by every free etch discount, not just this one.
                   Checking a discount also turns on its &ldquo;combines with product

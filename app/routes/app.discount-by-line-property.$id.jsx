@@ -21,6 +21,8 @@ import {
 import DateTimePicker from "../components/DateTimePicker";
 import { shopTimezoneFrom, getShopTimezone, toShopLocal, fromShopLocal, nowInShop, zoneLabel, TIMEZONE_ERROR } from "../utils/shopTime";
 import DiscountStatusToggle from "../components/DiscountStatusToggle";
+import CombinationsCard from "../components/CombinationsCard";
+import { ALL_COMBINATIONS, appendCombinations, combinationsFromDiscount, combinationsFromForm } from "../utils/combinations";
 
 const FUNCTION_TITLE = "Discount by Line Item Property";
 const NAMESPACE = "line_property_discount";
@@ -60,7 +62,7 @@ export const loader = async ({ request, params }) => {
         metafield(namespace: "${NAMESPACE}", key: "config") { value }
         automaticDiscount {
           ... on DiscountAutomaticApp {
-            discountId title status startsAt endsAt
+            discountId title status startsAt endsAt combinesWith { orderDiscounts productDiscounts shippingDiscounts }
           }
         }
       }
@@ -88,6 +90,7 @@ export const loader = async ({ request, params }) => {
       title: d.title,
       startsAt: toShopLocal(d.startsAt, timezone),
       endsAt: toShopLocal(d.endsAt, timezone),
+      combinations: combinationsFromDiscount(d, ALL_COMBINATIONS),
       propertyKey: config.propertyKey ?? "",
       valueType: config.valueType ?? "percentage",
       amount: config.amount?.toString() ?? "",
@@ -186,7 +189,7 @@ export const action = async ({ request, params }) => {
     startsAt,
     ...(endsAt ? { endsAt } : {}),
     discountClasses: ["PRODUCT"],
-    combinesWith: { orderDiscounts: true, productDiscounts: true, shippingDiscounts: true },
+    combinesWith: combinationsFromForm(formData, ALL_COMBINATIONS),
   };
 
   try {
@@ -310,6 +313,7 @@ export default function LinePropertyDiscountForm() {
   );
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  const [combinations, setCombinations] = useState(() => discount?.combinations ?? ALL_COMBINATIONS);
   const set = useCallback(
     (field, value) => setForm((f) => ({ ...f, [field]: value })),
     []
@@ -379,9 +383,10 @@ export default function LinePropertyDiscountForm() {
     data.append("tiers", JSON.stringify(form.tiers));
     data.append("startDateTime", form.startDateTime);
     data.append("endDateTime", form.endDateTime);
+    appendCombinations(data, combinations);
     data.append("functionId", functionId ?? "");
     fetcher.submit(data, { method: "POST" });
-  }, [form, fetcher, functionId, shopify, isEditing, discount]);
+  }, [combinations, form, fetcher, functionId, shopify, isEditing, discount]);
 
   if (notFound) {
     return (
@@ -606,6 +611,8 @@ export default function LinePropertyDiscountForm() {
                 )}
               </BlockStack>
             </Card>
+
+            <CombinationsCard value={combinations} onChange={setCombinations} />
 
             <Card>
               <BlockStack gap="400">

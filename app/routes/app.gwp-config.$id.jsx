@@ -20,6 +20,8 @@ import {
 } from "@shopify/polaris";
 import { TitleBar, useAppBridge } from "@shopify/app-bridge-react";
 import DiscountStatusToggle from "../components/DiscountStatusToggle";
+import CombinationsCard from "../components/CombinationsCard";
+import { ALL_COMBINATIONS, combinationFields, combinationsFromDiscount, combinationsFromForm } from "../utils/combinations";
 import { authenticate } from "../shopify.server";
 import { json } from "@remix-run/node";
 import {
@@ -110,7 +112,10 @@ export const loader = async ({ request, params }) => {
           automaticDiscountNode(id: $id) {
             id
             automaticDiscount {
-              ... on DiscountAutomaticApp { status }
+              ... on DiscountAutomaticApp {
+                status
+                combinesWith { orderDiscounts productDiscounts shippingDiscounts }
+              }
             }
           }
         }`,
@@ -123,6 +128,7 @@ export const loader = async ({ request, params }) => {
           id: node.id,
           status: node.automaticDiscount.status,
           discountType: "automatic",
+          combinations: combinationsFromDiscount(node.automaticDiscount, ALL_COMBINATIONS),
         };
       }
     } catch (e) {
@@ -450,7 +456,8 @@ export const action = async ({ request, params }) => {
           admin,
           session.shop,
           tiers,
-          params.id
+          params.id,
+          combinationsFromForm(formData, ALL_COMBINATIONS)
         );
       } catch (discountError) {
         console.error("Error creating automatic discount:", discountError);
@@ -624,6 +631,9 @@ export default function GWPConfigForm() {
   const [tiers, setTiers] = useState(settings.tiers || []);
   const [modalBehavior, setModalBehavior] = useState(
     normalizeModalBehavior(settings.progressBar?.modalBehavior)
+  );
+  const [combinations, setCombinations] = useState(
+    () => discount?.combinations ?? ALL_COMBINATIONS
   );
   const [searchQuery, setSearchQuery] = useState("");
   const [collectionSearchQuery, setCollectionSearchQuery] = useState("");
@@ -802,10 +812,11 @@ export default function GWPConfigForm() {
         action: "saveSettings",
         tiers: JSON.stringify(sortedTiers),
         modalBehavior,
+        ...combinationFields(combinations),
       },
       { method: "POST" }
     );
-  }, [tiers, modalBehavior, fetcher]);
+  }, [tiers, modalBehavior, combinations, fetcher]);
 
   const formatPrice = (amount) => `$${(parseInt(amount) / 100).toFixed(2)}`;
 
@@ -853,6 +864,11 @@ export default function GWPConfigForm() {
             </InlineStack>
           </Card>
         )}
+        <CombinationsCard value={combinations} onChange={setCombinations}>
+          <Text as="p" variant="bodySm" tone="subdued">
+            Saved with &ldquo;Save Settings&rdquo; below.
+          </Text>
+        </CombinationsCard>
         <Layout>
           <Layout.Section>
             <style>{`
@@ -1310,7 +1326,7 @@ export default function GWPConfigForm() {
 
 // ─── Helper: create / update the Shopify automatic discount ──────────────────
 
-async function createOrUpdateAutomaticDiscount(admin, shop, tiers, clickedId) {
+async function createOrUpdateAutomaticDiscount(admin, shop, tiers, clickedId, combinesWith = ALL_COMBINATIONS) {
   try {
     const { functionIds, discounts: gwpDiscounts } = await listGwpDiscounts(admin);
     const targetFunctionId = functionIds[0];
@@ -1371,11 +1387,7 @@ async function createOrUpdateAutomaticDiscount(admin, shop, tiers, clickedId) {
               startsAt: new Date().toISOString(),
               endsAt: null,
               discountClasses: ["PRODUCT"],
-              combinesWith: {
-                orderDiscounts: true,
-                productDiscounts: true,
-                shippingDiscounts: true,
-              },
+              combinesWith,
             },
           },
         }
@@ -1454,11 +1466,7 @@ async function createOrUpdateAutomaticDiscount(admin, shop, tiers, clickedId) {
             functionId,
             discountClasses: ["PRODUCT"],
             startsAt: new Date().toISOString(),
-            combinesWith: {
-              orderDiscounts: true,
-              productDiscounts: true,
-              shippingDiscounts: true,
-            },
+            combinesWith,
             metafields: [
               {
                 namespace: "gwp",
